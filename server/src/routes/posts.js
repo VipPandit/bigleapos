@@ -5,6 +5,7 @@ import { Approval, AuditLog, Client, ContentVersion, Post, PublishingLog, Task, 
 import { toUtcIso } from "../seed.js";
 import { dispatchPostPublish } from "../services/publishers/index.js";
 import { GENERATED_IMAGES_DIR, runSelectiveRegenerate } from "../services/aiAgents.js";
+import { saveFileToGridFs } from "../services/gridfsBackup.js";
 import { runWithAiProgress } from "../services/aiProgress.js";
 import { sendApprovalReminder } from "../services/notifications.js";
 import { runSchedulerTick } from "../services/scheduler.js";
@@ -448,7 +449,7 @@ postsRouter.post("/:id/approve", async (req, res, next) => {
     });
 
     if (nextStatus === "client-approval") {
-      await sendApprovalReminder(post, "initial_request").catch(() => {});
+      await sendApprovalReminder(post, "initial_request").catch(() => { });
     }
 
     await Workflow.updateOne(
@@ -457,7 +458,7 @@ postsRouter.post("/:id/approve", async (req, res, next) => {
     );
 
     if (nextStatus === "scheduled" && nextScheduledAt <= new Date().toISOString()) {
-      await runSchedulerTick().catch(() => {});
+      await runSchedulerTick().catch(() => { });
     }
 
     const updated = await Post.findOne({ id: post.id }).lean();
@@ -609,6 +610,13 @@ postsRouter.post("/:id/upload-media", uploadPostMedia.single("file"), async (req
     if (!post) return res.status(404).json({ error: "Post not found" });
     if (!req.file) return res.status(400).json({ error: "Media file (.mp4, .webm, .mov, .png, .jpg) is required" });
 
+    await saveFileToGridFs("media_files", req.file.filename, req.file.path, {
+      postId: post.id,
+      clientId: post.clientId,
+      originalName: req.file.originalname || req.file.filename,
+      mimeType: req.file.mimetype || "application/octet-stream",
+    });
+
     const publicBase = (process.env.PUBLIC_BASE_URL || "").replace(/\/$/, "");
     const mediaUrl = `${publicBase}/api/media/generated/${req.file.filename}`;
     const isVideo =
@@ -654,6 +662,13 @@ postsRouter.post("/:id/upload-media", uploadPostMedia.single("file"), async (req
     const post = await Post.findOne({ id: req.params.id });
     if (!post) return res.status(404).json({ error: "Post not found" });
     if (!req.file) return res.status(400).json({ error: "Media file (.mp4, .webm, .mov, .png, .jpg) is required" });
+
+    await saveFileToGridFs("media_files", req.file.filename, req.file.path, {
+      postId: post.id,
+      clientId: post.clientId,
+      originalName: req.file.originalname || req.file.filename,
+      mimeType: req.file.mimetype || "application/octet-stream",
+    });
 
     const publicBase = (process.env.PUBLIC_BASE_URL || "").replace(/\/$/, "");
     const mediaUrl = `${publicBase}/api/media/generated/${req.file.filename}`;
@@ -746,6 +761,13 @@ postsRouter.post("/:id/upload-media", uploadPostMedia.single("file"), async (req
     if (!post) return res.status(404).json({ error: "Post not found" });
     if (!req.file) return res.status(400).json({ error: "Media file (.mp4, .webm, .mov, .png, .jpg) is required" });
 
+    await saveFileToGridFs("media_files", req.file.filename, req.file.path, {
+      postId: post.id,
+      clientId: post.clientId,
+      originalName: req.file.originalname || req.file.filename,
+      mimeType: req.file.mimetype || "application/octet-stream",
+    });
+
     const publicBase = (process.env.PUBLIC_BASE_URL || "").replace(/\/$/, "");
     const mediaUrl = `${publicBase}/api/media/generated/${req.file.filename}`;
     const isVideo =
@@ -807,6 +829,13 @@ postsRouter.post("/:id/upload-media", uploadPostMedia.single("file"), async (req
     const post = await Post.findOne({ id: req.params.id });
     if (!post) return res.status(404).json({ error: "Post not found" });
     if (!req.file) return res.status(400).json({ error: "Media file (.mp4, .webm, .mov, .png, .jpg) is required" });
+
+    await saveFileToGridFs("media_files", req.file.filename, req.file.path, {
+      postId: post.id,
+      clientId: post.clientId,
+      originalName: req.file.originalname || req.file.filename,
+      mimeType: req.file.mimetype || "application/octet-stream",
+    });
 
     const publicBase = (process.env.PUBLIC_BASE_URL || "").replace(/\/$/, "");
     const mediaUrl = `${publicBase}/api/media/generated/${req.file.filename}`;

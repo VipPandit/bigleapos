@@ -24,6 +24,11 @@ import { parseClientFile, extractPostsFromSheet } from "../services/fileParser.j
 import { extractFactsFromDocument, fillCalendarGaps } from "../services/aiAgents.js";
 import { runWithAiProgress } from "../services/aiProgress.js";
 import { isAdminUser, canAccessClient, requireAdmin } from "../middleware/auth.js";
+import {
+  deleteGridFsFiles,
+  ensureFileOnDiskFromGridFs,
+  saveFileToGridFs,
+} from "../services/gridfsBackup.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const UPLOADS_ROOT = path.resolve(__dirname, "../../data/uploads");
@@ -513,6 +518,11 @@ clientsRouter.post("/:id/files", upload.array("files", 10), async (req, res, nex
     let extractedFactsCount = 0;
 
     for (const f of uploadedFiles) {
+      await saveFileToGridFs("client_files", `${client.id}/${f.filename}`, f.path, {
+        clientId: client.id,
+        originalName: f.originalname,
+        mimeType: f.mimetype || "",
+      });
       const parsed = await parseClientFile({ filePath: f.path, originalName: f.originalname });
       const created = await ClientFile.create({
         clientId: client.id,
@@ -586,6 +596,11 @@ clientsRouter.post("/:id/logos", upload.array("files", 5), async (req, res, next
 
     for (let i = 0; i < uploadedFiles.length; i++) {
       const f = uploadedFiles[i];
+      await saveFileToGridFs("client_files", `${client.id}/${f.filename}`, f.path, {
+        clientId: client.id,
+        originalName: f.originalname,
+        mimeType: f.mimetype || "image/png",
+      });
       const ext = path.extname(f.originalname || "").toLowerCase();
       const isImage = (f.mimetype || "").startsWith("image/") || [".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif"].includes(ext);
       if (!isImage) {
@@ -809,6 +824,11 @@ clientsRouter.post("/:id/import-sheet", upload.single("file"), async (req, res) 
     if (!client) return res.status(404).json({ error: "Client not found" });
     if (!req.file) return res.status(400).json({ error: "Please attach an .xlsx, .xls, or .csv sheet" });
 
+    await saveFileToGridFs("client_files", `${client.id}/${req.file.filename}`, req.file.path, {
+      clientId: client.id,
+      originalName: req.file.originalname,
+      mimeType: req.file.mimetype || "",
+    });
     const parsed = await parseClientFile({ filePath: req.file.path, originalName: req.file.originalname });
     await ClientFile.create({
       clientId: client.id,
@@ -836,8 +856,14 @@ clientsRouter.post("/:id/files/:fileId/apply-calendar", async (req, res, next) =
     const client = await Client.findOne({ id: req.params.id }).lean();
     if (!client) return res.status(404).json({ error: "Client not found" });
     const row = await ClientFile.findOne({ _id: req.params.fileId, clientId: client.id }).lean();
-    if (!row || !fs.existsSync(row.filePath)) return res.status(404).json({ error: "File not found" });
-    const result = await importSheetPosts(client, row.filePath, req.body?.timezone || "Asia/Kolkata");
+    if (!row) return res.status(404).json({ error: "File not found" });
+    const targetPath =
+      row.filePath && fs.existsSync(row.filePath)
+        ? row.filePath
+        : path.join(UPLOADS_ROOT, client.id, row.storedName);
+    const exists = await ensureFileOnDiskFromGridFs("client_files", `${client.id}/${row.storedName}`, targetPath);
+    if (!exists) return res.status(404).json({ error: "File not found" });
+    const result = await importSheetPosts(client, targetPath, req.body?.timezone || "Asia/Kolkata");
     res.status(201).json({ ok: true, ...result });
   } catch (err) {
     next(err);
@@ -847,14 +873,22 @@ clientsRouter.post("/:id/files/:fileId/apply-calendar", async (req, res, next) =
 clientsRouter.get("/:id/files/:fileId/download", async (req, res, next) => {
   try {
     const row = await ClientFile.findOne({ _id: req.params.fileId, clientId: req.params.id }).lean();
-    if (!row || !fs.existsSync(row.filePath)) {
+    if (!row) {
+      return res.status(404).json({ error: "File not found" });
+    }
+    const targetPath =
+      row.filePath && fs.existsSync(row.filePath)
+        ? row.filePath
+        : path.join(UPLOADS_ROOT, req.params.id, row.storedName);
+    const exists = await ensureFileOnDiskFromGridFs("client_files", `${req.params.id}/${row.storedName}`, targetPath);
+    if (!exists) {
       return res.status(404).json({ error: "File not found" });
     }
     if (req.query.inline === "1") {
       if (row.mimeType) res.type(row.mimeType);
-      return res.sendFile(path.resolve(row.filePath));
+      return res.sendFile(path.resolve(targetPath));
     }
-    res.download(row.filePath, row.originalName);
+    res.download(targetPath, row.originalName);
   } catch (err) {
     next(err);
   }
@@ -868,6 +902,7 @@ clientsRouter.delete("/:id/files/:fileId", async (req, res, next) => {
     if (row.filePath && fs.existsSync(row.filePath)) {
       fs.unlinkSync(row.filePath);
     }
+    await deleteGridFsFiles("client_files", { filename: `${req.params.id}/${row.storedName}` });
     await ClientFile.deleteOne({ _id: row._id });
     res.json({ deleted: true, id: req.params.fileId });
   } catch (err) {

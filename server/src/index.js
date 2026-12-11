@@ -20,6 +20,7 @@ import { ensureDefaultGeneralChannel } from "./services/realtime.js";
 import { startScheduler, getSchedulerStatus, runSchedulerTick } from "./services/scheduler.js";
 import { GENERATED_IMAGES_DIR } from "./services/aiAgents.js";
 import { verifyApprovalToken } from "./services/notifications.js";
+import { ensureFileOnDiskFromGridFs } from "./services/gridfsBackup.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4000);
@@ -41,14 +42,19 @@ export function createApp() {
     });
   });
 
-  // Serve generated ChatGPT images safely
-  app.get("/api/media/generated/:filename", (req, res) => {
-    const safeName = path.basename(req.params.filename || "");
-    const fullPath = path.join(GENERATED_IMAGES_DIR, safeName);
-    if (!safeName || !fs.existsSync(fullPath)) {
-      return res.status(404).json({ error: "Generated image not found" });
+  // Serve generated images & uploaded post media (restores automatically from MongoDB GridFS if disk reset)
+  app.get("/api/media/generated/:filename", async (req, res, next) => {
+    try {
+      const safeName = path.basename(req.params.filename || "");
+      const fullPath = path.join(GENERATED_IMAGES_DIR, safeName);
+      const exists = safeName ? await ensureFileOnDiskFromGridFs("media_files", safeName, fullPath) : false;
+      if (!exists) {
+        return res.status(404).json({ error: "Generated media not found" });
+      }
+      res.sendFile(fullPath);
+    } catch (err) {
+      next(err);
     }
-    res.sendFile(fullPath);
   });
 
   // 1-Click signed Email Approval endpoint

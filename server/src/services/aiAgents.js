@@ -24,6 +24,7 @@ import { toUtcIso } from "../seed.js";
 import { dispatchPostPublish } from "./publishers/index.js";
 import { sendCalendarApprovalEmail } from "./notifications.js";
 import { reportAiStep, finishAiStep, setAiTotalSteps } from "./aiProgress.js";
+import { saveFileToGridFs } from "./gridfsBackup.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const GENERATED_IMAGES_DIR = path.resolve(__dirname, "../../data/generated-images");
@@ -52,10 +53,10 @@ export async function callTextLLM({ taskType = "caption", systemPrompt, userProm
     cfg.aiMode === "openai_only"
       ? ["openai", "claude"]
       : cfg.aiMode === "claude_only"
-      ? ["claude", "openai"]
-      : OPENAI_TASKS.has(taskType)
-      ? ["openai", "claude"]
-      : ["claude", "openai"];
+        ? ["claude", "openai"]
+        : OPENAI_TASKS.has(taskType)
+          ? ["openai", "claude"]
+          : ["claude", "openai"];
 
   let lastError = "";
   for (const provider of preferred) {
@@ -963,15 +964,17 @@ async function saveGeneratedPng({ rawPngBuffer, client, logoContext = {}, fallba
 
   const finalPng = logoChoice?.buffer
     ? await compositeLogoOnPng(rawPngBuffer, {
-        logoBuffer: logoChoice.buffer,
-        preparedLogo: logoChoice.prepared,
-        variant: logoChoice.variant,
-        brandColor,
-        cornerStats,
-      })
+      logoBuffer: logoChoice.buffer,
+      preparedLogo: logoChoice.prepared,
+      variant: logoChoice.variant,
+      brandColor,
+      cornerStats,
+    })
     : rawPngBuffer;
   const filename = `${safeKey}.png`;
-  fs.writeFileSync(path.join(GENERATED_IMAGES_DIR, filename), finalPng);
+  const outPath = path.join(GENERATED_IMAGES_DIR, filename);
+  fs.writeFileSync(outPath, finalPng);
+  await saveFileToGridFs("media_files", filename, outPath, { mimeType: "image/png" });
   return {
     filename,
     mediaUrl: `${publicBase}/api/media/generated/${filename}`,
@@ -1596,7 +1599,13 @@ export async function runReelVideoGenerate({
           if (dlRes.ok) {
             const vidBuf = Buffer.from(await dlRes.arrayBuffer());
             const filename = `${post.id}-reel-${Date.now().toString().slice(-5)}.mp4`;
-            fs.writeFileSync(path.join(GENERATED_IMAGES_DIR, filename), vidBuf);
+            const outPath = path.join(GENERATED_IMAGES_DIR, filename);
+            fs.writeFileSync(outPath, vidBuf);
+            await saveFileToGridFs("media_files", filename, outPath, {
+              postId: post.id,
+              clientId: post.clientId,
+              mimeType: "video/mp4",
+            });
             const publicBase = (process.env.PUBLIC_BASE_URL || "").replace(/\/$/, "");
             const mediaUrl = `${publicBase}/api/media/generated/${filename}`;
             post.mediaUrl = mediaUrl;
@@ -1925,8 +1934,8 @@ export async function runClaudeReview({ postId }) {
         ? "internal-approval"
         : post.status
       : score >= 70
-      ? "ai-review"
-      : "revision";
+        ? "ai-review"
+        : "revision";
 
   post.aiScore = score;
   post.status = nextStatus;
@@ -2245,7 +2254,7 @@ export async function runApproveCalendarAndGenerate({
           ...(imageDonts ? { imageDonts: String(imageDonts).trim() } : {}),
         },
       }
-    ).catch(() => {});
+    ).catch(() => { });
   }
 
   let targetPosts = [];
@@ -3179,35 +3188,35 @@ Return STRICT JSON:
     const entries = [
       normalized.projectSummary
         ? {
-            folder: "01 Brand Guidelines",
-            category: "Project Summary",
-            title: `Project Summary (${sourceAi})`,
-            content: normalized.projectSummary,
-          }
+          folder: "01 Brand Guidelines",
+          category: "Project Summary",
+          title: `Project Summary (${sourceAi})`,
+          content: normalized.projectSummary,
+        }
         : null,
       normalized.postStyleRules
         ? {
-            folder: "03 Brand Tone and Voice",
-            category: "Post Copy Style",
-            title: `Post Structure & Copy Rules (${sourceAi})`,
-            content: normalized.postStyleRules,
-          }
+          folder: "03 Brand Tone and Voice",
+          category: "Post Copy Style",
+          title: `Post Structure & Copy Rules (${sourceAi})`,
+          content: normalized.postStyleRules,
+        }
         : null,
       normalized.visualStyleRules
         ? {
-            folder: "01 Brand Guidelines",
-            category: "Visual Style",
-            title: `Visual & Image Guidance (${sourceAi})`,
-            content: normalized.visualStyleRules,
-          }
+          folder: "01 Brand Guidelines",
+          category: "Visual Style",
+          title: `Visual & Image Guidance (${sourceAi})`,
+          content: normalized.visualStyleRules,
+        }
         : null,
       normalized.samplePosts.length > 0
         ? {
-            folder: "04 Content Strategy",
-            category: "Sample Posts",
-            title: `Sample Posts Reference (${sourceAi})`,
-            content: normalized.samplePosts.map((p, i) => `Sample #${i + 1}:\n${p}`).join("\n\n"),
-          }
+          folder: "04 Content Strategy",
+          category: "Sample Posts",
+          title: `Sample Posts Reference (${sourceAi})`,
+          content: normalized.samplePosts.map((p, i) => `Sample #${i + 1}:\n${p}`).join("\n\n"),
+        }
         : null,
     ].filter(Boolean);
 

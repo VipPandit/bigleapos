@@ -90,6 +90,8 @@ export function TeamChatPanel({
   const [draggingOver, setDraggingOver] = useState(false);
   const [chatError, setChatError] = useState("");
   const [showMembersBar, setShowMembersBar] = useState(false);
+  const [brokenMediaIds, setBrokenMediaIds] = useState<Record<string, boolean>>({});
+  const [downloadingId, setDownloadingId] = useState<string>("");
   const [createChannelOpen, setCreateChannelOpen] = useState(false);
   const [creatingChannel, setCreatingChannel] = useState(false);
   const [channelForm, setChannelForm] = useState({
@@ -208,6 +210,35 @@ export function TeamChatPanel({
     setCreateChannelOpen(false);
     setChatError("");
     onOpenDirectChat(targetUser);
+  }
+
+  async function handleDownloadAttachment(att: any, dlUrl: string) {
+    setDownloadingId(att.id);
+    setChatError("");
+    try {
+      const res = await fetch(dlUrl);
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(
+          errData?.error === "Chat file not found"
+            ? `"${att.originalName || "File"}" purane server restart ke time hat gayi thi (cloud backup se pehle ki hai). Dobara upload karne par hamesha MongoDB me safe rahegi.`
+            : errData?.error || `Download failed (${res.status})`
+        );
+      }
+      const blob = await res.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = objUrl;
+      a.download = att.originalName || "file";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 1500);
+    } catch (err: any) {
+      setChatError(err?.message || "Could not download file");
+    } finally {
+      setDownloadingId("");
+    }
   }
 
   return (
@@ -759,35 +790,47 @@ export function TeamChatPanel({
                           const dlUrl = `${srcUrl}${srcUrl.includes("?") ? "&" : "?"}download=1&name=${encodeURIComponent(
                             att.originalName || "file"
                           )}`;
+                          const isBroken = Boolean(brokenMediaIds[att.id]);
                           if (att.kind === "image") {
                             return (
                               <div key={att.id} className="space-y-1">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    openImageLightbox({
-                                      url: att.url,
-                                      title: att.originalName || "Chat Image",
-                                      subtitle: `Shared by ${m.senderName}`,
-                                    })
-                                  }
-                                  className="block rounded-xl overflow-hidden border border-black/10 bg-black/5 hover:opacity-95"
-                                >
-                                  <img
-                                    src={srcUrl}
-                                    alt={att.originalName || "attachment"}
-                                    className="max-h-56 w-auto max-w-full object-contain rounded-xl"
-                                  />
-                                </button>
+                                {isBroken ? (
+                                  <div className="px-3 py-2 rounded-xl bg-black/15 text-[11px]">
+                                    Image server reset se pehle upload hui thi (dobara upload karein).
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openImageLightbox({
+                                        url: att.url,
+                                        title: att.originalName || "Chat Image",
+                                        subtitle: `Shared by ${m.senderName}`,
+                                      })
+                                    }
+                                    className="block rounded-xl overflow-hidden border border-black/10 bg-black/5 hover:opacity-95"
+                                  >
+                                    <img
+                                      src={srcUrl}
+                                      alt={att.originalName || "attachment"}
+                                      onError={() =>
+                                        setBrokenMediaIds((prev) => ({ ...prev, [att.id]: true }))
+                                      }
+                                      className="max-h-56 w-auto max-w-full object-contain rounded-xl"
+                                    />
+                                  </button>
+                                )}
                                 <div className="flex items-center justify-between gap-2 text-[10px] opacity-80">
                                   <span className="truncate">{att.originalName}</span>
-                                  <a
-                                    href={dlUrl}
-                                    download={att.originalName || "image"}
+                                  <button
+                                    type="button"
+                                    disabled={downloadingId === att.id}
+                                    onClick={() => handleDownloadAttachment(att, dlUrl)}
                                     className="inline-flex items-center gap-0.5 hover:underline shrink-0"
                                   >
-                                    <Download className="h-3 w-3" /> Save
-                                  </a>
+                                    <Download className="h-3 w-3" />{" "}
+                                    {downloadingId === att.id ? "..." : "Save"}
+                                  </button>
                                 </div>
                               </div>
                             );
@@ -795,24 +838,36 @@ export function TeamChatPanel({
                           if (att.kind === "video") {
                             return (
                               <div key={att.id} className="space-y-1">
-                                <video
-                                  controls
-                                  preload="metadata"
-                                  src={srcUrl}
-                                  className="w-full max-w-xs max-h-56 rounded-xl bg-black"
-                                />
+                                {isBroken ? (
+                                  <div className="px-3 py-2 rounded-xl bg-black/20 text-[11px]">
+                                    Video cloud backup se pehle upload hui thi — naya video upload hamesha safe rahega.
+                                  </div>
+                                ) : (
+                                  <video
+                                    controls
+                                    preload="metadata"
+                                    playsInline
+                                    src={srcUrl}
+                                    onError={() =>
+                                      setBrokenMediaIds((prev) => ({ ...prev, [att.id]: true }))
+                                    }
+                                    className="w-full max-w-xs max-h-56 rounded-xl bg-black"
+                                  />
+                                )}
                                 <div className="flex items-center justify-between gap-2 text-[10px] opacity-80">
                                   <span className="inline-flex items-center gap-1 truncate">
                                     <Film className="h-3 w-3 shrink-0" />
                                     <span className="truncate">{att.originalName}</span>
                                   </span>
-                                  <a
-                                    href={dlUrl}
-                                    download={att.originalName || "video"}
+                                  <button
+                                    type="button"
+                                    disabled={downloadingId === att.id}
+                                    onClick={() => handleDownloadAttachment(att, dlUrl)}
                                     className="inline-flex items-center gap-0.5 hover:underline shrink-0"
                                   >
-                                    <Download className="h-3 w-3" /> Download
-                                  </a>
+                                    <Download className="h-3 w-3" />{" "}
+                                    {downloadingId === att.id ? "Downloading..." : "Download"}
+                                  </button>
                                 </div>
                               </div>
                             );
@@ -826,23 +881,25 @@ export function TeamChatPanel({
                                     <Music className="h-3 w-3 shrink-0" />
                                     <span className="truncate">{att.originalName}</span>
                                   </span>
-                                  <a
-                                    href={dlUrl}
-                                    download={att.originalName || "audio"}
+                                  <button
+                                    type="button"
+                                    disabled={downloadingId === att.id}
+                                    onClick={() => handleDownloadAttachment(att, dlUrl)}
                                     className="hover:underline shrink-0"
                                   >
-                                    Download
-                                  </a>
+                                    {downloadingId === att.id ? "..." : "Download"}
+                                  </button>
                                 </div>
                               </div>
                             );
                           }
                           return (
-                            <a
+                            <button
                               key={att.id}
-                              href={dlUrl}
-                              download={att.originalName || "file"}
-                              className={`flex items-center gap-2.5 p-2 rounded-xl border transition-colors ${
+                              type="button"
+                              disabled={downloadingId === att.id}
+                              onClick={() => handleDownloadAttachment(att, dlUrl)}
+                              className={`w-full text-left flex items-center gap-2.5 p-2 rounded-xl border transition-colors ${
                                 isMine
                                   ? "bg-white/10 border-white/20 text-white hover:bg-white/15"
                                   : "bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100"
@@ -851,10 +908,12 @@ export function TeamChatPanel({
                               <FileText className="h-5 w-5 shrink-0 opacity-85" />
                               <div className="min-w-0 flex-1">
                                 <div className="font-semibold text-[11px] break-all">{att.originalName}</div>
-                                <div className="text-[10px] opacity-75">{formatBytes(att.sizeBytes)}</div>
+                                <div className="text-[10px] opacity-75">
+                                  {downloadingId === att.id ? "Downloading..." : formatBytes(att.sizeBytes)}
+                                </div>
                               </div>
                               <Download className="h-4 w-4 shrink-0" />
-                            </a>
+                            </button>
                           );
                         })}
                       </div>
