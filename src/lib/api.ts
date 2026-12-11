@@ -610,7 +610,7 @@ export const api = {
       body: JSON.stringify(body),
     }),
   openDirectMessage: (targetUserId: string) =>
-    apiFetch<{ ok: boolean; channel: any }>("/api/chat/dm", {
+    apiFetch<{ ok: boolean; channel: any; messages?: any[] }>("/api/chat/dm", {
       method: "POST",
       body: JSON.stringify({ targetUserId }),
     }),
@@ -618,8 +618,10 @@ export const api = {
     apiFetch<{ ok: boolean; deleted: boolean; id: string }>(`/api/chat/channels/${channelId}`, {
       method: "DELETE",
     }),
-  getChannelMessages: (channelId: string) =>
-    apiFetch<{ ok: boolean; channel: any; messages: any[] }>(`/api/chat/channels/${channelId}/messages`),
+  getChannelMessages: (channelId: string, messagesOnly = true) =>
+    apiFetch<{ ok: boolean; channel?: any; messages: any[] }>(
+      `/api/chat/channels/${channelId}/messages${messagesOnly ? "?messagesOnly=1" : ""}`
+    ),
   sendChannelMessage: (channelId: string, body: { text: string; taskId?: string }) =>
     apiFetch<{ ok: boolean; message: any }>(`/api/chat/channels/${channelId}/messages`, {
       method: "POST",

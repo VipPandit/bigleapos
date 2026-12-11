@@ -64,11 +64,16 @@ function formatMessage(m) {
   };
 }
 
-async function formatChannelForUser(channel, currentUserId, unreadByChannel = new Map()) {
-  const memberUsers = await getChannelMemberUsers(channel);
+async function formatChannelForUser(
+  channel,
+  currentUserId,
+  unreadByChannel = new Map(),
+  prefetchedActiveUsers = null
+) {
+  const memberUsers = await getChannelMemberUsers(channel, prefetchedActiveUsers);
   let displayName = channel.name;
   if (channel.type === "dm") {
-    const other = memberUsers.find((u) => String(u._id) !== String(currentUserId));
+    const other = memberUsers.find((u) => String(u._id || u.id) !== String(currentUserId));
     displayName = other ? other.name : channel.name;
   }
 
@@ -90,7 +95,7 @@ async function formatChannelForUser(channel, currentUserId, unreadByChannel = ne
     unreadCount: unreadByChannel.get(channel.id) || 0,
     memberCount: memberUsers.length,
     members: memberUsers.map((u) => ({
-      id: String(u._id),
+      id: String(u._id || u.id),
       name: u.name,
       role: u.role,
       jobTitle: u.jobTitle || "Team Member",
@@ -148,12 +153,7 @@ chatRouter.get("/bootstrap", async (req, res, next) => {
       logo: c.logo || "",
     }));
 
-    const accessibleChannelsRaw = [];
-    for (const ch of channelsRaw) {
-      if (await canUserAccessChannel(req.user, ch)) {
-        accessibleChannelsRaw.push(ch);
-      }
-    }
+    const accessibleChannelsRaw = channelsRaw.filter((ch) => canUserAccessChannel(req.user, ch));
 
     const unreadByChannel = new Map();
     for (const n of unreadNotifsRaw) {
@@ -163,7 +163,7 @@ chatRouter.get("/bootstrap", async (req, res, next) => {
     }
 
     const channels = await Promise.all(
-      accessibleChannelsRaw.map((ch) => formatChannelForUser(ch, req.user.id, unreadByChannel))
+      accessibleChannelsRaw.map((ch) => formatChannelForUser(ch, req.user.id, unreadByChannel, usersRaw))
     );
 
     const typeOrder = { general: 0, project: 1, dm: 2 };
@@ -294,7 +294,7 @@ chatRouter.post("/channels", async (req, res, next) => {
   }
 });
 
-// Open or create a 1-on-1 Direct Message channel with a teammate
+// Open or create a 1-on-1 Direct Message channel with a teammate (single fast round-trip)
 chatRouter.post("/dm", async (req, res, next) => {
   try {
     const targetUserId = String(req.body?.targetUserId || "").trim();
@@ -304,14 +304,20 @@ chatRouter.post("/dm", async (req, res, next) => {
     if (targetUserId === String(req.user.id)) {
       return res.status(400).json({ error: "Cannot open DM with yourself" });
     }
-    const targetUser = await User.findById(targetUserId).lean();
+
+    const pair = [String(req.user.id), targetUserId].sort();
+    const pairId = `dm-${pair[0]}-${pair[1]}`;
+
+    const [targetUser, existingChannel] = await Promise.all([
+      User.findById(targetUserId).lean(),
+      ChatChannel.findOne({ id: pairId }).lean(),
+    ]);
     if (!targetUser || !targetUser.isActive) {
       return res.status(404).json({ error: "Target user not found or inactive" });
     }
 
-    const pair = [String(req.user.id), targetUserId].sort();
-    const pairId = `dm-${pair[0]}-${pair[1]}`;
-    let channelDoc = await ChatChannel.findOne({ id: pairId }).lean();
+    let channelDoc = existingChannel;
+    let isNew = false;
     if (!channelDoc) {
       const created = await ChatChannel.create({
         id: pairId,
@@ -330,11 +336,23 @@ chatRouter.post("/dm", async (req, res, next) => {
         lastSenderName: "",
       });
       channelDoc = created.toObject();
+      isNew = true;
     }
 
-    const formatted = await formatChannelForUser(channelDoc, req.user.id);
-    pushToUsers(pair, "channel_created", formatted);
-    res.json({ ok: true, channel: formatted });
+    const [messagesRaw] = await Promise.all([
+      ChatMessage.find({ channelId: pairId }).sort({ createdAt: -1 }).limit(100).lean(),
+      UserNotification.updateMany(
+        { recipientUserId: String(req.user.id), channelId: pairId, isRead: false },
+        { $set: { isRead: true, readAt: new Date().toISOString() } }
+      ).catch(() => {}),
+    ]);
+    messagesRaw.reverse();
+
+    const formatted = await formatChannelForUser(channelDoc, req.user.id, new Map(), [req.user, targetUser]);
+    if (isNew) {
+      pushToUsers(pair, "channel_created", formatted);
+    }
+    res.json({ ok: true, channel: formatted, messages: messagesRaw.map(formatMessage) });
   } catch (err) {
     next(err);
   }
@@ -372,21 +390,18 @@ chatRouter.get("/channels/:id/messages", async (req, res, next) => {
     }
 
     const limit = Math.min(200, Math.max(20, Number(req.query.limit) || 100));
-    const messagesRaw = await ChatMessage.find({ channelId: ch.id })
-      .sort({ createdAt: -1 })
-      .limit(limit)
-      .lean();
+    const [messagesRaw] = await Promise.all([
+      ChatMessage.find({ channelId: ch.id }).sort({ createdAt: -1 }).limit(limit).lean(),
+      UserNotification.updateMany(
+        { recipientUserId: String(req.user.id), channelId: ch.id, isRead: false },
+        { $set: { isRead: true, readAt: new Date().toISOString() } }
+      ).catch(() => {}),
+    ]);
     messagesRaw.reverse();
 
-    await UserNotification.updateMany(
-      { recipientUserId: String(req.user.id), channelId: ch.id, isRead: false },
-      { $set: { isRead: true, readAt: new Date().toISOString() } }
-    ).catch(() => {});
-
-    const channelFormatted = await formatChannelForUser(ch, req.user.id);
     res.json({
       ok: true,
-      channel: channelFormatted,
+      channel: req.query.messagesOnly === "1" ? undefined : await formatChannelForUser(ch, req.user.id),
       messages: messagesRaw.map(formatMessage),
     });
   } catch (err) {

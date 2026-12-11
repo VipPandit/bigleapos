@@ -48,6 +48,7 @@ export function TeamChatPanel({
   teamUsers,
   activeChannelId,
   onSelectChannel,
+  onOpenDirectChat,
   messages,
   loadingMsgs,
   sseConnected,
@@ -67,6 +68,7 @@ export function TeamChatPanel({
   teamUsers: any[];
   activeChannelId: string;
   onSelectChannel: (id: string) => void;
+  onOpenDirectChat: (targetUser: { id: string; name: string; role?: string; jobTitle?: string }) => Promise<void> | void;
   messages: any[];
   loadingMsgs: boolean;
   sseConnected: boolean;
@@ -168,7 +170,9 @@ export function TeamChatPanel({
       setDraft("");
       setPendingFiles([]);
       if (res?.message) onAppendMessage(res.message);
-      await onRefresh();
+      setSending(false);
+      void onRefresh();
+      return;
     } catch (err: any) {
       setChatError(err?.message || "Failed to send message / file");
     } finally {
@@ -200,17 +204,10 @@ export function TeamChatPanel({
     }
   }
 
-  async function handleOpenDm(targetUserId: string) {
-    try {
-      const res = await api.openDirectMessage(targetUserId);
-      await onRefresh();
-      if (res.channel?.id) {
-        onSelectChannel(res.channel.id);
-        setCreateChannelOpen(false);
-      }
-    } catch (err: any) {
-      setChatError(err?.message || "Could not open DM");
-    }
+  function handleOpenDm(targetUser: { id: string; name: string; role?: string; jobTitle?: string }) {
+    setCreateChannelOpen(false);
+    setChatError("");
+    onOpenDirectChat(targetUser);
   }
 
   return (
@@ -383,7 +380,7 @@ export function TeamChatPanel({
                       <button
                         key={u.id}
                         type="button"
-                        onClick={() => handleOpenDm(u.id)}
+                        onClick={() => handleOpenDm(u)}
                         className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg transition-colors ${
                           active ? "bg-sky-600/25 text-white font-semibold" : "text-slate-300 hover:bg-slate-900"
                         }`}
@@ -576,7 +573,7 @@ export function TeamChatPanel({
                     <button
                       key={u.id}
                       type="button"
-                      onClick={() => handleOpenDm(u.id)}
+                      onClick={() => handleOpenDm(u)}
                       className="shrink-0 px-2 py-0.5 rounded-full bg-white border border-slate-200 hover:border-sky-400 text-slate-600 hover:text-sky-700"
                     >
                       {u.name}

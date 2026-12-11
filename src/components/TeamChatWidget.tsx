@@ -12,6 +12,7 @@ export function EmbeddedTeamChat() {
     teamUsers,
     activeChannelId,
     setActiveChannelId,
+    openDirectChat,
     messages,
     loadingMsgs,
     sseConnected,
@@ -39,6 +40,7 @@ export function EmbeddedTeamChat() {
         teamUsers={teamUsers}
         activeChannelId={activeChannelId}
         onSelectChannel={setActiveChannelId}
+        onOpenDirectChat={openDirectChat}
         messages={messages}
         loadingMsgs={loadingMsgs}
         sseConnected={sseConnected}
@@ -65,6 +67,7 @@ export function TeamChatWidget() {
     teamUsers,
     activeChannelId,
     setActiveChannelId,
+    openDirectChat,
     messages,
     loadingMsgs,
     sseConnected,
@@ -192,6 +195,7 @@ export function TeamChatWidget() {
                 teamUsers={teamUsers}
                 activeChannelId={activeChannelId}
                 onSelectChannel={setActiveChannelId}
+                onOpenDirectChat={openDirectChat}
                 messages={messages}
                 loadingMsgs={loadingMsgs}
                 sseConnected={sseConnected}

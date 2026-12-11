@@ -58,6 +58,7 @@ interface ChatContextValue {
   teamUsers: any[];
   activeChannelId: string;
   setActiveChannelId: (id: string) => void;
+  openDirectChat: (targetUser: { id: string; name: string; role?: string; jobTitle?: string }) => Promise<void>;
   messages: any[];
   loadingMsgs: boolean;
   sseConnected: boolean;
@@ -92,8 +93,8 @@ export function ChatProvider({
   const [projects, setProjects] = useState<any[]>([]);
   const [teamUsers, setTeamUsers] = useState<any[]>([]);
   const [activeChannelId, setActiveChannelId] = useState<string>("ch-general");
-  const [messages, setMessages] = useState<any[]>([]);
-  const [loadingMsgs, setLoadingMsgs] = useState(false);
+  const [messagesByChannel, setMessagesByChannel] = useState<Record<string, any[]>>({});
+  const [loadingChannelId, setLoadingChannelId] = useState<string>("");
   const [sseConnected, setSseConnected] = useState(false);
   const [chromeStatus, setChromeStatus] = useState(() => getChromeNotifStatus());
   const [unreadNotifications, setUnreadNotifications] = useState<any[]>([]);
@@ -107,6 +108,24 @@ export function ChatProvider({
   const bootstrappedNotifsRef = useRef(false);
   const activeChannelRef = useRef(activeChannelId);
   const chatVisibleRef = useRef(false);
+  const sseConnectedRef = useRef(false);
+  const skipLoadForChannelRef = useRef<string>("");
+  const messagesCacheRef = useRef<Record<string, any[]>>({});
+
+  useEffect(() => {
+    messagesCacheRef.current = messagesByChannel;
+  }, [messagesByChannel]);
+
+  useEffect(() => {
+    sseConnectedRef.current = sseConnected;
+  }, [sseConnected]);
+
+  const messages = useMemo(
+    () => messagesByChannel[activeChannelId] || [],
+    [messagesByChannel, activeChannelId]
+  );
+
+  const loadingMsgs = loadingChannelId === activeChannelId && !messagesByChannel[activeChannelId];
 
   useEffect(() => {
     activeChannelRef.current = activeChannelId;
@@ -178,7 +197,13 @@ export function ChatProvider({
 
   function appendMessage(msg: any) {
     if (!msg?.id) return;
-    setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+    const cid = msg.channelId || activeChannelRef.current;
+    if (!cid) return;
+    setMessagesByChannel((prev) => {
+      const existing = prev[cid] || [];
+      if (existing.some((m) => m.id === msg.id)) return prev;
+      return { ...prev, [cid]: [...existing, msg] };
+    });
   }
 
   async function refreshBootstrap() {
@@ -215,15 +240,75 @@ export function ChatProvider({
 
   async function loadMessages(channelId: string) {
     if (!channelId || !user?.id) return;
-    setLoadingMsgs(true);
+    if (!messagesCacheRef.current[channelId]) {
+      setLoadingChannelId(channelId);
+    }
     try {
-      const res = await api.getChannelMessages(channelId);
-      setMessages(res.messages || []);
+      const res = await api.getChannelMessages(channelId, true);
+      setMessagesByChannel((prev) => ({ ...prev, [channelId]: res.messages || [] }));
       setChannels((prev) => prev.map((c) => (c.id === channelId ? { ...c, unreadCount: 0 } : c)));
     } catch {
       // handled in UI if needed
     } finally {
-      setLoadingMsgs(false);
+      setLoadingChannelId((prev) => (prev === channelId ? "" : prev));
+    }
+  }
+
+  async function openDirectChat(targetUser: { id: string; name: string; role?: string; jobTitle?: string }) {
+    if (!targetUser?.id || !user?.id || targetUser.id === String(user.id)) return;
+    const pair = [String(user.id), String(targetUser.id)].sort();
+    const dmId = `dm-${pair[0]}-${pair[1]}`;
+
+    // Instant 0ms UI switch with optimistic DM entry
+    setChannels((prev) => {
+      const idx = prev.findIndex((c) => c.id === dmId);
+      if (idx !== -1) {
+        return prev.map((c) => (c.id === dmId ? { ...c, unreadCount: 0 } : c));
+      }
+      const optimisticChannel = {
+        id: dmId,
+        name: targetUser.name,
+        rawName: `${user.name} & ${targetUser.name}`,
+        slug: `dm-${pair[0].slice(-4)}-${pair[1].slice(-4)}`,
+        type: "dm",
+        clientId: "",
+        clientName: "Direct Message",
+        color: "#0ea5e9",
+        unreadCount: 0,
+        memberCount: 2,
+        members: [
+          { id: String(user.id), name: user.name, role: user.role, jobTitle: user.jobTitle || "Team Member" },
+          { id: String(targetUser.id), name: targetUser.name, role: targetUser.role || "user", jobTitle: targetUser.jobTitle || "Team Member" },
+        ],
+      };
+      return [...prev, optimisticChannel];
+    });
+
+    skipLoadForChannelRef.current = dmId;
+    if (!messagesCacheRef.current[dmId]) {
+      setLoadingChannelId(dmId);
+    }
+    setActiveChannelId(dmId);
+
+    // Single fast background round-trip returning channel + messages
+    try {
+      const res = await api.openDirectMessage(targetUser.id);
+      const realId = res.channel?.id || dmId;
+      if (res.channel) {
+        setChannels((prev) => {
+          const exists = prev.some((c) => c.id === realId);
+          return exists
+            ? prev.map((c) => (c.id === realId ? { ...res.channel, unreadCount: 0 } : c))
+            : [...prev, { ...res.channel, unreadCount: 0 }];
+        });
+      }
+      if (Array.isArray(res.messages)) {
+        setMessagesByChannel((prev) => ({ ...prev, [realId]: res.messages || [] }));
+      }
+    } catch {
+      // retryable via next poll or click
+    } finally {
+      setLoadingChannelId((prev) => (prev === dmId ? "" : prev));
     }
   }
 
@@ -305,14 +390,20 @@ export function ChatProvider({
     }
 
     const fallbackInterval = setInterval(() => {
+      if (sseConnectedRef.current && !chatVisibleRef.current) return;
       refreshBootstrap();
-      if (chatVisibleRef.current && activeChannelRef.current) {
+      if (chatVisibleRef.current && activeChannelRef.current && !sseConnectedRef.current) {
         api
-          .getChannelMessages(activeChannelRef.current)
-          .then((res) => setMessages(res.messages || []))
+          .getChannelMessages(activeChannelRef.current, true)
+          .then((res) =>
+            setMessagesByChannel((prev) => ({
+              ...prev,
+              [activeChannelRef.current]: res.messages || [],
+            }))
+          )
           .catch(() => { });
       }
-    }, 3000);
+    }, 8000);
 
     return () => {
       es?.close();
@@ -354,6 +445,10 @@ export function ChatProvider({
 
   useEffect(() => {
     if ((mode !== "minimized" || embeddedOpen) && activeChannelId && user?.id) {
+      if (skipLoadForChannelRef.current === activeChannelId) {
+        skipLoadForChannelRef.current = "";
+        return;
+      }
       loadMessages(activeChannelId);
     }
   }, [mode, embeddedOpen, activeChannelId, user?.id]);
@@ -371,6 +466,7 @@ export function ChatProvider({
         teamUsers,
         activeChannelId,
         setActiveChannelId,
+        openDirectChat,
         messages,
         loadingMsgs,
         sseConnected,

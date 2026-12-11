@@ -99,9 +99,11 @@ export async function getProjectMemberUsers(clientId, extraUserIds = []) {
   });
 }
 
-export async function getChannelMemberUsers(channel) {
+export async function getChannelMemberUsers(channel, prefetchedActiveUsers = null) {
   if (!channel) return [];
-  const activeUsers = await User.find({ isActive: true }).lean();
+  const activeUsers = Array.isArray(prefetchedActiveUsers)
+    ? prefetchedActiveUsers
+    : await User.find({ isActive: true }).lean();
   if (channel.type === "general") {
     return activeUsers;
   }
@@ -120,7 +122,7 @@ export async function getChannelMemberUsers(channel) {
   return activeUsers.filter((u) => dmSet.has(String(u._id)));
 }
 
-export async function canUserAccessChannel(user, channel) {
+export function canUserAccessChannel(user, channel) {
   if (!user || !channel) return false;
   if (channel.type === "general") return true;
   if (channel.type === "dm") {
@@ -133,9 +135,15 @@ export async function canUserAccessChannel(user, channel) {
   return (channel.memberUserIds || []).map(String).includes(String(user.id));
 }
 
+let generalEnsured = false;
+
 export async function ensureDefaultGeneralChannel() {
+  if (generalEnsured) return;
   const existing = await ChatChannel.findOne({ id: "ch-general" }).lean();
-  if (existing) return existing;
+  if (existing) {
+    generalEnsured = true;
+    return existing;
+  }
   const created = await ChatChannel.create({
     id: "ch-general",
     name: "general",
@@ -152,6 +160,7 @@ export async function ensureDefaultGeneralChannel() {
     lastMessageText: "Welcome to Big Leap Team Chat! Project channels create karein aur instant Chrome alerts paayein.",
     lastSenderName: "Big Leap Bot",
   });
+  generalEnsured = true;
   return created.toObject();
 }
 
