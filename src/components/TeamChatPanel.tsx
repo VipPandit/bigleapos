@@ -1,0 +1,953 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { api, withAuthToken } from "../lib/api";
+import { ChromeNotifState } from "../lib/chromeNotifications";
+import { openImageLightbox } from "./ImageLightbox";
+import {
+  Bell,
+  BellOff,
+  Download,
+  FileText,
+  Film,
+  Hash,
+  ImagePlus,
+  Maximize2,
+  Minimize2,
+  Minus,
+  Music,
+  Paperclip,
+  Plus,
+  Send,
+  Sparkles,
+  Trash2,
+  Upload,
+  UserCheck,
+  Users,
+  X,
+} from "lucide-react";
+
+function formatBytes(bytes = 0) {
+  if (!bytes || bytes < 1024) return `${bytes || 0} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatTime(iso?: string) {
+  if (!iso) return "";
+  try {
+    return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  } catch {
+    return "";
+  }
+}
+
+export function TeamChatPanel({
+  user,
+  variant,
+  channels,
+  projects,
+  teamUsers,
+  activeChannelId,
+  onSelectChannel,
+  messages,
+  loadingMsgs,
+  sseConnected,
+  chromeStatus,
+  onRequestChrome,
+  onTestChrome,
+  onRefresh,
+  onAppendMessage,
+  onModeChange,
+  initialCreateProject,
+  onClearInitialCreateProject,
+}: {
+  user: any;
+  variant: "dock" | "expanded" | "page";
+  channels: any[];
+  projects: any[];
+  teamUsers: any[];
+  activeChannelId: string;
+  onSelectChannel: (id: string) => void;
+  messages: any[];
+  loadingMsgs: boolean;
+  sseConnected: boolean;
+  chromeStatus: { state: ChromeNotifState; isSecure: boolean; localhostUrl: string };
+  onRequestChrome: () => void;
+  onTestChrome: () => void;
+  onRefresh: () => Promise<void> | void;
+  onAppendMessage: (msg: any) => void;
+  onModeChange?: (mode: "minimized" | "dock" | "expanded") => void;
+  initialCreateProject?: { clientId: string; clientName: string } | null;
+  onClearInitialCreateProject?: () => void;
+}) {
+  const isAdmin = user?.role === "super_admin" || user?.role === "admin";
+  const showSidebar = variant === "expanded" || variant === "page";
+
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+  const [pendingFiles, setPendingFiles] = useState<File[]>([]);
+  const [draggingOver, setDraggingOver] = useState(false);
+  const [chatError, setChatError] = useState("");
+  const [showMembersBar, setShowMembersBar] = useState(false);
+  const [createChannelOpen, setCreateChannelOpen] = useState(false);
+  const [creatingChannel, setCreatingChannel] = useState(false);
+  const [channelForm, setChannelForm] = useState({
+    clientId: "",
+    name: "",
+    description: "",
+    memberUserIds: [] as string[],
+  });
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  const activeChannel = useMemo(
+    () => channels.find((c) => c.id === activeChannelId) || channels[0] || null,
+    [channels, activeChannelId]
+  );
+
+  const projectChannels = channels.filter((c) => c.type === "project");
+  const generalChannels = channels.filter((c) => c.type === "general");
+  const dmChannels = channels.filter((c) => c.type === "dm");
+
+  // Preview URLs for pending image files
+  const pendingPreviews = useMemo(
+    () =>
+      pendingFiles.map((f) => ({
+        file: f,
+        isImage: f.type.startsWith("image/"),
+        isVideo: f.type.startsWith("video/"),
+        objectUrl: f.type.startsWith("image/") ? URL.createObjectURL(f) : "",
+      })),
+    [pendingFiles]
+  );
+
+  useEffect(() => {
+    return () => {
+      pendingPreviews.forEach((p) => p.objectUrl && URL.revokeObjectURL(p.objectUrl));
+    };
+  }, [pendingPreviews]);
+
+  useEffect(() => {
+    if (initialCreateProject) {
+      setChannelForm({
+        clientId: initialCreateProject.clientId || "",
+        name: initialCreateProject.clientName || initialCreateProject.clientId || "",
+        description: `Project channel for ${initialCreateProject.clientName || initialCreateProject.clientId}`,
+        memberUserIds: [],
+      });
+      setCreateChannelOpen(true);
+      onClearInitialCreateProject?.();
+    }
+  }, [initialCreateProject]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages.length, activeChannelId]);
+
+  function addFiles(list: FileList | File[]) {
+    const incoming = Array.from(list || []);
+    if (incoming.length === 0) return;
+    setPendingFiles((prev) => [...prev, ...incoming].slice(0, 10));
+  }
+
+  async function handleSend(e?: React.FormEvent) {
+    e?.preventDefault();
+    if (!activeChannel?.id || sending) return;
+    const text = draft.trim();
+    if (!text && pendingFiles.length === 0) return;
+
+    setSending(true);
+    setChatError("");
+    try {
+      let res: any;
+      if (pendingFiles.length > 0) {
+        res = await api.uploadChatFiles(activeChannel.id, pendingFiles, text);
+      } else {
+        res = await api.sendChannelMessage(activeChannel.id, { text });
+      }
+      setDraft("");
+      setPendingFiles([]);
+      if (res?.message) onAppendMessage(res.message);
+      await onRefresh();
+    } catch (err: any) {
+      setChatError(err?.message || "Failed to send message / file");
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function handleCreateChannel(e: React.FormEvent) {
+    e.preventDefault();
+    if (!channelForm.name.trim()) return;
+    setCreatingChannel(true);
+    setChatError("");
+    try {
+      const res = await api.createChatChannel({
+        name: channelForm.name.trim(),
+        type: channelForm.clientId ? "project" : "general",
+        clientId: channelForm.clientId || undefined,
+        description: channelForm.description.trim(),
+        memberUserIds: channelForm.memberUserIds,
+      });
+      setCreateChannelOpen(false);
+      setChannelForm({ clientId: "", name: "", description: "", memberUserIds: [] });
+      await onRefresh();
+      if (res.channel?.id) onSelectChannel(res.channel.id);
+    } catch (err: any) {
+      setChatError(err?.message || "Could not create channel");
+    } finally {
+      setCreatingChannel(false);
+    }
+  }
+
+  async function handleOpenDm(targetUserId: string) {
+    try {
+      const res = await api.openDirectMessage(targetUserId);
+      await onRefresh();
+      if (res.channel?.id) {
+        onSelectChannel(res.channel.id);
+        setCreateChannelOpen(false);
+      }
+    } catch (err: any) {
+      setChatError(err?.message || "Could not open DM");
+    }
+  }
+
+  return (
+    <div
+      className="flex flex-col md:flex-row w-full h-full min-h-0 overflow-hidden bg-white relative"
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDraggingOver(true);
+      }}
+      onDragLeave={() => setDraggingOver(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDraggingOver(false);
+        if (e.dataTransfer?.files?.length) {
+          addFiles(e.dataTransfer.files);
+        }
+      }}
+    >
+      {/* Drag-and-drop overlay */}
+      {draggingOver && (
+        <div className="absolute inset-0 z-40 bg-indigo-950/80 backdrop-blur-xs flex items-center justify-center p-6 pointer-events-none">
+          <div className="rounded-2xl border-2 border-dashed border-emerald-400 bg-slate-900/90 px-8 py-6 text-center text-white space-y-2">
+            <Upload className="h-8 w-8 text-emerald-400 mx-auto" />
+            <div className="text-sm font-bold">Drop Image, Video, PDF or Any File Here</div>
+            <div className="text-xs text-slate-300">Max 10 files • up to 100MB each</div>
+          </div>
+        </div>
+      )}
+
+      {/* SIDEBAR (Expanded Popup & Full-Page Dashboard Tab) */}
+      {showSidebar && (
+        <aside className="w-full md:w-72 shrink-0 bg-slate-950 text-slate-200 flex flex-col min-h-0 max-h-56 md:max-h-none border-b md:border-b-0 md:border-r border-slate-800 overflow-hidden">
+          <div className="p-3.5 border-b border-slate-800 flex items-center justify-between shrink-0">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="h-8 w-8 rounded-lg bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center shrink-0">
+                <Sparkles className="h-4 w-4 text-white" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm font-bold text-white truncate">Team Chat OS</div>
+                <div className="text-[10px] text-emerald-400">
+                  {sseConnected ? "● Live Connected" : "● Sync Active"}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setChannelForm({
+                  clientId: projects[0]?.id || "",
+                  name: projects[0]?.name || "",
+                  description: "",
+                  memberUserIds: [],
+                });
+                setCreateChannelOpen(true);
+              }}
+              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold inline-flex items-center gap-1 shrink-0"
+              title="Create Project Channel"
+            >
+              <Plus className="h-3.5 w-3.5" /> Channel
+            </button>
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-4 text-xs">
+            <div>
+              <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                Workspace Channels
+              </div>
+              {generalChannels.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => {
+                    onSelectChannel(c.id);
+                    setCreateChannelOpen(false);
+                  }}
+                  className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg transition-colors ${
+                    activeChannel?.id === c.id
+                      ? "bg-emerald-600/20 text-white font-semibold"
+                      : "text-slate-300 hover:bg-slate-900"
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2 truncate">
+                    <Hash className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                    <span className="truncate">{c.name}</span>
+                  </span>
+                  {c.unreadCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-red-500 text-white text-[10px] font-bold">
+                      {c.unreadCount}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+
+            <div>
+              <div className="px-2 pb-1 flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  Project Channels ({projectChannels.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setChannelForm({
+                      clientId: projects[0]?.id || "",
+                      name: projects[0]?.name || "",
+                      description: "",
+                      memberUserIds: [],
+                    });
+                    setCreateChannelOpen(true);
+                  }}
+                  className="text-[10px] text-emerald-400 hover:underline font-semibold"
+                >
+                  + New
+                </button>
+              </div>
+              {projectChannels.length === 0 ? (
+                <div className="px-2.5 py-2 text-[11px] text-slate-500">
+                  No project channel yet. Click + New!
+                </div>
+              ) : (
+                projectChannels.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => {
+                      onSelectChannel(c.id);
+                      setCreateChannelOpen(false);
+                    }}
+                    className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg transition-colors ${
+                      activeChannel?.id === c.id
+                        ? "bg-indigo-600/25 text-white font-semibold"
+                        : "text-slate-300 hover:bg-slate-900"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="h-2.5 w-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: c.color || "#6366f1" }}
+                      />
+                      <div className="min-w-0 text-left">
+                        <div className="truncate">#{c.slug || c.name}</div>
+                        {c.clientName && (
+                          <div className="text-[10px] text-slate-400 truncate">
+                            {c.clientName} • {c.memberCount} members
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    {c.unreadCount > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-red-500 text-white text-[10px] font-bold">
+                        {c.unreadCount}
+                      </span>
+                    )}
+                  </button>
+                ))
+              )}
+            </div>
+
+            <div>
+              <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                Direct Team Chat ({teamUsers.filter((u) => u.id !== user?.id).length})
+              </div>
+              <div className="space-y-0.5">
+                {teamUsers
+                  .filter((u) => u.id !== user?.id)
+                  .map((u) => {
+                    const existingDm = dmChannels.find((d) => d.name === u.name);
+                    const active = existingDm && activeChannel?.id === existingDm.id;
+                    return (
+                      <button
+                        key={u.id}
+                        type="button"
+                        onClick={() => handleOpenDm(u.id)}
+                        className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg transition-colors ${
+                          active ? "bg-sky-600/25 text-white font-semibold" : "text-slate-300 hover:bg-slate-900"
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-2 truncate">
+                          <span className="h-2 w-2 rounded-full bg-emerald-400 shrink-0" />
+                          <span className="truncate">{u.name}</span>
+                        </span>
+                        {existingDm?.unreadCount > 0 && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-red-500 text-white text-[10px] font-bold">
+                            {existingDm.unreadCount}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+              </div>
+            </div>
+          </div>
+        </aside>
+      )}
+
+      {/* MAIN CHAT COLUMN (min-h-0 & overflow-hidden prevents clipping/overflow) */}
+      <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden bg-white">
+        {/* Header */}
+        <div className="px-4 py-3 bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div
+              className="h-8 w-8 rounded-lg flex items-center justify-center text-white font-bold text-xs shrink-0"
+              style={{ backgroundColor: activeChannel?.color || "#10b981" }}
+            >
+              {activeChannel?.type === "dm" ? <UserCheck className="h-4 w-4" /> : <Hash className="h-4 w-4" />}
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-bold truncate flex items-center gap-1.5">
+                <span className="truncate">
+                  {activeChannel
+                    ? activeChannel.type === "dm"
+                      ? activeChannel.name
+                      : `#${activeChannel.slug || activeChannel.name}`
+                    : "#general"}
+                </span>
+                {activeChannel?.clientName && activeChannel.type === "project" && (
+                  <span className="px-1.5 py-0.5 rounded bg-white/10 text-[10px] font-medium truncate">
+                    {activeChannel.clientName}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowMembersBar((v) => !v)}
+                className="text-[10px] text-slate-300 hover:text-white inline-flex items-center gap-1 truncate max-w-full"
+              >
+                <Users className="h-3 w-3 shrink-0" />
+                <span className="truncate">{activeChannel?.memberCount || teamUsers.length} members receive Chrome alerts</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {chromeStatus.state === "granted" ? (
+              <button
+                type="button"
+                onClick={onTestChrome}
+                className="px-2 py-1 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 text-[10px] font-semibold inline-flex items-center gap-1"
+                title="Chrome Desktop Notifications Enabled — Click to send a test popup"
+              >
+                <Bell className="h-3 w-3" />
+                <span className="hidden sm:inline">Chrome On (Test)</span>
+              </button>
+            ) : chromeStatus.state === "insecure" ? (
+              <a
+                href={chromeStatus.localhostUrl}
+                className="px-2 py-1 rounded-md bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-bold inline-flex items-center gap-1"
+                title="Chrome blocks desktop notifications on HTTP LAN IP — click to open localhost"
+              >
+                <BellOff className="h-3 w-3" />
+                <span>Open Localhost</span>
+              </a>
+            ) : (
+              <button
+                type="button"
+                onClick={onRequestChrome}
+                className="px-2 py-1 rounded-md bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-bold inline-flex items-center gap-1"
+                title="Click to enable Chrome Notifications"
+              >
+                <BellOff className="h-3 w-3" />
+                <span>Enable Chrome</span>
+              </button>
+            )}
+
+            {activeChannel && activeChannel.id !== "ch-general" && (isAdmin || activeChannel.createdById === user?.id) && (
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!window.confirm(`Delete channel "${activeChannel.name}"?`)) return;
+                  await api.deleteChatChannel(activeChannel.id);
+                  onSelectChannel("ch-general");
+                  await onRefresh();
+                }}
+                className="p-1.5 rounded-lg text-slate-300 hover:text-red-400 hover:bg-white/10"
+                title="Delete channel"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+
+            {onModeChange && variant !== "page" && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onModeChange(variant === "expanded" ? "dock" : "expanded")}
+                  className="p-1.5 rounded-lg text-slate-200 hover:bg-white/15"
+                  title={variant === "expanded" ? "Compact Side Chatbot View" : "Expand Full Chat Window"}
+                >
+                  {variant === "expanded" ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onModeChange("minimized")}
+                  className="p-1.5 rounded-lg text-slate-200 hover:bg-white/15"
+                  title="Minimize to corner chat button"
+                >
+                  <Minus className="h-4 w-4" />
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Compact Dock Mode Channel & DM Switcher Strip */}
+        {!showSidebar && (
+          <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 space-y-1.5 shrink-0">
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setChannelForm({
+                    clientId: projects[0]?.id || "",
+                    name: projects[0]?.name || "",
+                    description: "",
+                    memberUserIds: [],
+                  });
+                  setCreateChannelOpen((v) => !v);
+                }}
+                className="shrink-0 px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold inline-flex items-center gap-1"
+              >
+                <Plus className="h-3 w-3" /> Project Channel
+              </button>
+
+              {channels.map((c) => {
+                const active = activeChannel?.id === c.id;
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => {
+                      onSelectChannel(c.id);
+                      setCreateChannelOpen(false);
+                    }}
+                    className={`shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-semibold border inline-flex items-center gap-1.5 transition-colors ${
+                      active
+                        ? "bg-slate-900 text-white border-slate-900"
+                        : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
+                    }`}
+                  >
+                    {c.type === "project" && (
+                      <span
+                        className="h-2 w-2 rounded-full shrink-0"
+                        style={{ backgroundColor: c.color || "#6366f1" }}
+                      />
+                    )}
+                    <span>{c.type === "dm" ? `@${c.name}` : `#${c.slug || c.name}`}</span>
+                    {c.unreadCount > 0 && (
+                      <span className="px-1 rounded-full bg-red-500 text-white text-[9px] font-bold">
+                        {c.unreadCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {teamUsers.filter((u) => u.id !== user?.id).length > 0 && (
+              <div className="flex items-center gap-1 overflow-x-auto text-[10px]">
+                <span className="text-slate-400 font-semibold shrink-0">DM:</span>
+                {teamUsers
+                  .filter((u) => u.id !== user?.id)
+                  .map((u) => (
+                    <button
+                      key={u.id}
+                      type="button"
+                      onClick={() => handleOpenDm(u.id)}
+                      className="shrink-0 px-2 py-0.5 rounded-full bg-white border border-slate-200 hover:border-sky-400 text-slate-600 hover:text-sky-700"
+                    >
+                      {u.name}
+                    </button>
+                  ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Members Chrome Notification Info Drawer */}
+        {showMembersBar && activeChannel && (
+          <div className="px-4 py-2.5 bg-indigo-50 border-b border-indigo-100 text-[11px] space-y-1.5 shrink-0 max-h-32 overflow-y-auto">
+            <div className="font-bold text-indigo-900 flex items-center justify-between">
+              <span>Chrome Notification Recipients ({activeChannel.members?.length || 0})</span>
+              <button type="button" onClick={() => setShowMembersBar(false)} className="text-indigo-500">
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {(activeChannel.members || []).map((m: any) => (
+                <span
+                  key={m.id}
+                  className="px-2 py-0.5 rounded-full bg-white border border-indigo-200 text-indigo-800 font-medium"
+                >
+                  {m.name} ({m.role === "user" ? "Project Member" : "Admin"})
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Create Project Channel Form */}
+        {createChannelOpen && (
+          <form
+            onSubmit={handleCreateChannel}
+            className="p-3.5 bg-emerald-50/70 border-b border-emerald-200 space-y-2.5 text-xs shrink-0 max-h-72 overflow-y-auto"
+          >
+            <div className="flex items-center justify-between font-bold text-emerald-900">
+              <span>Create Project / Team Channel</span>
+              <button type="button" onClick={() => setCreateChannelOpen(false)}>
+                <X className="h-4 w-4 text-emerald-700" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                  Link Project (Auto-adds Project Team)
+                </label>
+                <select
+                  value={channelForm.clientId}
+                  onChange={(e) => {
+                    const cid = e.target.value;
+                    const proj = projects.find((p) => p.id === cid);
+                    setChannelForm({
+                      ...channelForm,
+                      clientId: cid,
+                      name: proj ? proj.name : channelForm.name,
+                    });
+                  }}
+                  className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white"
+                >
+                  <option value="">General Team Channel (All Users)</option>
+                  {projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Channel Name *</label>
+                <input
+                  required
+                  value={channelForm.name}
+                  onChange={(e) => setChannelForm({ ...channelForm, name: e.target.value })}
+                  placeholder="e.g. maynards-campaign"
+                  className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white"
+                />
+              </div>
+            </div>
+            <input
+              value={channelForm.description}
+              onChange={(e) => setChannelForm({ ...channelForm, description: e.target.value })}
+              placeholder="Channel purpose / topic (optional)"
+              className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white"
+            />
+            {teamUsers.filter((u) => u.id !== user?.id).length > 0 && (
+              <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto">
+                {teamUsers
+                  .filter((u) => u.id !== user?.id)
+                  .map((u) => {
+                    const checked = channelForm.memberUserIds.includes(u.id);
+                    return (
+                      <label
+                        key={u.id}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-slate-200 cursor-pointer text-[10px]"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setChannelForm({
+                              ...channelForm,
+                              memberUserIds: checked
+                                ? channelForm.memberUserIds.filter((id) => id !== u.id)
+                                : [...channelForm.memberUserIds, u.id],
+                            })
+                          }
+                        />
+                        <span>{u.name}</span>
+                      </label>
+                    );
+                  })}
+              </div>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCreateChannelOpen(false)}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={creatingChannel}
+                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold disabled:opacity-50"
+              >
+                {creatingChannel ? "Creating..." : "Create Channel"}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {chatError && (
+          <div className="px-3 py-1.5 bg-red-50 border-b border-red-200 text-[11px] text-red-700 flex items-center justify-between shrink-0">
+            <span className="truncate">{chatError}</span>
+            <button type="button" onClick={() => setChatError("")}>
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* MESSAGES THREAD — guaranteed scroll without clipping */}
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-3.5 space-y-3 bg-slate-50/70">
+          {loadingMsgs && messages.length === 0 ? (
+            <div className="text-center py-8 text-xs text-slate-400">Loading chat messages...</div>
+          ) : messages.length === 0 ? (
+            <div className="text-center py-10 text-xs text-slate-400 space-y-1">
+              <div className="font-semibold text-slate-600">No messages yet</div>
+              <div>Message likhein ya Image / Video / Document drop karein!</div>
+            </div>
+          ) : (
+            messages.map((m) => {
+              const isMine = String(m.senderUserId) === String(user?.id);
+              const atts = Array.isArray(m.attachments) ? m.attachments : [];
+              return (
+                <div key={m.id} className={`flex w-full min-w-0 ${isMine ? "justify-end" : "justify-start"}`}>
+                  <div
+                    className={`max-w-[85%] min-w-0 rounded-2xl px-3.5 py-2.5 text-xs shadow-xs space-y-2 ${
+                      isMine
+                        ? "bg-indigo-600 text-white rounded-br-sm"
+                        : "bg-white text-slate-800 border border-slate-200 rounded-bl-sm"
+                    }`}
+                  >
+                    {!isMine && (
+                      <div className="text-[10px] font-bold text-emerald-700 flex items-center gap-1.5">
+                        <span>{m.senderName}</span>
+                        {m.senderRole && m.senderRole !== "user" && (
+                          <span className="px-1 rounded bg-emerald-50 text-emerald-700 text-[9px] uppercase">
+                            Admin
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Media & Document Attachments */}
+                    {atts.length > 0 && (
+                      <div className="space-y-2">
+                        {atts.map((att: any) => {
+                          const srcUrl = withAuthToken(att.url);
+                          const dlUrl = `${srcUrl}${srcUrl.includes("?") ? "&" : "?"}download=1&name=${encodeURIComponent(
+                            att.originalName || "file"
+                          )}`;
+                          if (att.kind === "image") {
+                            return (
+                              <div key={att.id} className="space-y-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openImageLightbox({
+                                      url: att.url,
+                                      title: att.originalName || "Chat Image",
+                                      subtitle: `Shared by ${m.senderName}`,
+                                    })
+                                  }
+                                  className="block rounded-xl overflow-hidden border border-black/10 bg-black/5 hover:opacity-95"
+                                >
+                                  <img
+                                    src={srcUrl}
+                                    alt={att.originalName || "attachment"}
+                                    className="max-h-56 w-auto max-w-full object-contain rounded-xl"
+                                  />
+                                </button>
+                                <div className="flex items-center justify-between gap-2 text-[10px] opacity-80">
+                                  <span className="truncate">{att.originalName}</span>
+                                  <a href={dlUrl} className="inline-flex items-center gap-0.5 hover:underline shrink-0">
+                                    <Download className="h-3 w-3" /> Save
+                                  </a>
+                                </div>
+                              </div>
+                            );
+                          }
+                          if (att.kind === "video") {
+                            return (
+                              <div key={att.id} className="space-y-1">
+                                <video
+                                  controls
+                                  preload="metadata"
+                                  src={srcUrl}
+                                  className="w-full max-w-xs max-h-56 rounded-xl bg-black"
+                                />
+                                <div className="flex items-center justify-between gap-2 text-[10px] opacity-80">
+                                  <span className="inline-flex items-center gap-1 truncate">
+                                    <Film className="h-3 w-3 shrink-0" />
+                                    <span className="truncate">{att.originalName}</span>
+                                  </span>
+                                  <a href={dlUrl} className="inline-flex items-center gap-0.5 hover:underline shrink-0">
+                                    <Download className="h-3 w-3" /> Download
+                                  </a>
+                                </div>
+                              </div>
+                            );
+                          }
+                          if (att.kind === "audio") {
+                            return (
+                              <div key={att.id} className="space-y-1">
+                                <audio controls src={srcUrl} className="w-60 max-w-full h-9" />
+                                <div className="flex items-center justify-between gap-2 text-[10px] opacity-80">
+                                  <span className="inline-flex items-center gap-1 truncate">
+                                    <Music className="h-3 w-3 shrink-0" />
+                                    <span className="truncate">{att.originalName}</span>
+                                  </span>
+                                  <a href={dlUrl} className="hover:underline shrink-0">
+                                    Download
+                                  </a>
+                                </div>
+                              </div>
+                            );
+                          }
+                          return (
+                            <a
+                              key={att.id}
+                              href={dlUrl}
+                              className={`flex items-center gap-2.5 p-2 rounded-xl border transition-colors ${
+                                isMine
+                                  ? "bg-white/10 border-white/20 text-white hover:bg-white/15"
+                                  : "bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100"
+                              }`}
+                            >
+                              <FileText className="h-5 w-5 shrink-0 opacity-85" />
+                              <div className="min-w-0 flex-1">
+                                <div className="font-semibold text-[11px] break-all">{att.originalName}</div>
+                                <div className="text-[10px] opacity-75">{formatBytes(att.sizeBytes)}</div>
+                              </div>
+                              <Download className="h-4 w-4 shrink-0" />
+                            </a>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {m.text && (
+                      <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed">
+                        {m.text}
+                      </div>
+                    )}
+
+                    <div className={`text-[9px] text-right ${isMine ? "text-indigo-200" : "text-slate-400"}`}>
+                      {formatTime(m.createdAt)}
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
+          <div ref={messagesEndRef} />
+        </div>
+
+        {/* PENDING FILES PREVIEW BAR */}
+        {pendingFiles.length > 0 && (
+          <div className="px-3 py-2 border-t border-slate-200 bg-indigo-50/60 flex items-center gap-2 overflow-x-auto shrink-0">
+            {pendingPreviews.map((p, idx) => (
+              <div
+                key={`${p.file.name}-${idx}`}
+                className="relative shrink-0 flex items-center gap-2 px-2 py-1.5 rounded-xl bg-white border border-indigo-200 text-[11px] shadow-xs max-w-[180px]"
+              >
+                {p.isImage && p.objectUrl ? (
+                  <img src={p.objectUrl} alt={p.file.name} className="h-8 w-8 rounded object-cover shrink-0" />
+                ) : p.isVideo ? (
+                  <Film className="h-4 w-4 text-violet-600 shrink-0" />
+                ) : (
+                  <FileText className="h-4 w-4 text-slate-600 shrink-0" />
+                )}
+                <div className="min-w-0">
+                  <div className="font-semibold text-slate-800 truncate">{p.file.name}</div>
+                  <div className="text-[9px] text-slate-500">{formatBytes(p.file.size)}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPendingFiles((prev) => prev.filter((_, j) => j !== idx))}
+                  className="p-0.5 rounded-full hover:bg-red-50 text-slate-400 hover:text-red-600 shrink-0"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* COMPOSER WITH IMAGE, VIDEO & FILE UPLOAD */}
+        <form onSubmit={handleSend} className="p-3 border-t border-slate-200 bg-white flex items-end gap-1.5 shrink-0">
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.ppt,.pptx,.txt,.zip,.rar,*/*"
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files) addFiles(e.target.files);
+              e.target.value = "";
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="h-9 px-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 inline-flex items-center gap-1 text-xs font-semibold shrink-0"
+            title="Upload Image, Video, Audio, PDF or Document"
+          >
+            <Paperclip className="h-4 w-4 text-indigo-600" />
+            <ImagePlus className="h-3.5 w-3.5 text-emerald-600 hidden sm:inline" />
+          </button>
+
+          <textarea
+            rows={1}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                handleSend();
+              }
+            }}
+            placeholder={
+              activeChannel
+                ? `Message ${activeChannel.type === "dm" ? activeChannel.name : `#${activeChannel.slug || activeChannel.name}`} or attach media...`
+                : "Write message or attach file..."
+            }
+            className="flex-1 min-w-0 resize-none px-3 py-2 text-xs border border-slate-200 rounded-xl bg-slate-50 focus:bg-white focus:outline-none focus:border-indigo-400 max-h-24"
+          />
+          <button
+            type="submit"
+            disabled={sending || (!draft.trim() && pendingFiles.length === 0)}
+            className="h-9 px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-40 shrink-0"
+          >
+            <Send className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">{sending ? "Sending..." : "Send"}</span>
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}

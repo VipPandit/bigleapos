@@ -1,0 +1,596 @@
+import { Router } from "express";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import multer from "multer";
+import { ChatChannel, ChatMessage, Client, User, UserNotification } from "../models/index.js";
+import { canAccessClient, isAdminUser } from "../middleware/auth.js";
+import {
+  addSseClient,
+  canUserAccessChannel,
+  createAndPushNotifications,
+  ensureDefaultGeneralChannel,
+  formatUserNotification,
+  getChannelMemberUsers,
+  pushToUsers,
+} from "../services/realtime.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+export const CHAT_UPLOADS_DIR = path.resolve(__dirname, "../../data/chat_uploads");
+fs.mkdirSync(CHAT_UPLOADS_DIR, { recursive: true });
+
+const chatStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, CHAT_UPLOADS_DIR),
+  filename: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || "").slice(0, 16);
+    const base = path
+      .basename(file.originalname || "file", ext)
+      .replace(/[^a-zA-Z0-9_-]+/g, "_")
+      .slice(0, 40);
+    cb(null, `${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}-${base}${ext}`);
+  },
+});
+
+const uploadChatFiles = multer({
+  storage: chatStorage,
+  limits: { fileSize: 100 * 1024 * 1024, files: 10 },
+});
+
+function detectAttachmentKind(mime = "", originalName = "") {
+  const m = String(mime || "").toLowerCase();
+  const ext = path.extname(originalName || "").toLowerCase();
+  if (m.startsWith("image/") || /\.(png|jpg|jpeg|gif|webp|svg|bmp|avif)$/.test(ext)) return "image";
+  if (m.startsWith("video/") || /\.(mp4|webm|mov|m4v|avi|mkv)$/.test(ext)) return "video";
+  if (m.startsWith("audio/") || /\.(mp3|wav|ogg|m4a|aac)$/.test(ext)) return "audio";
+  return "file";
+}
+
+export const chatRouter = Router();
+export const userNotificationsRouter = Router();
+
+function formatMessage(m) {
+  return {
+    id: m.id,
+    channelId: m.channelId,
+    clientId: m.clientId || "",
+    senderUserId: m.senderUserId || "",
+    senderName: m.senderName,
+    senderRole: m.senderRole || "user",
+    text: m.text || "",
+    taskId: m.taskId || "",
+    attachments: Array.isArray(m.attachments) ? m.attachments : [],
+    createdAt: m.createdAt || new Date().toISOString(),
+  };
+}
+
+async function formatChannelForUser(channel, currentUserId, unreadByChannel = new Map()) {
+  const memberUsers = await getChannelMemberUsers(channel);
+  let displayName = channel.name;
+  if (channel.type === "dm") {
+    const other = memberUsers.find((u) => String(u._id) !== String(currentUserId));
+    displayName = other ? other.name : channel.name;
+  }
+
+  return {
+    id: channel.id,
+    name: displayName,
+    rawName: channel.name,
+    slug: channel.slug,
+    type: channel.type,
+    clientId: channel.clientId || "",
+    clientName: channel.clientName || "",
+    color: channel.color || "#4f46e5",
+    description: channel.description || "",
+    createdById: channel.createdById || "",
+    createdByName: channel.createdByName || "",
+    lastMessageAt: channel.lastMessageAt || channel.updatedAt || channel.createdAt,
+    lastMessageText: channel.lastMessageText || "",
+    lastSenderName: channel.lastSenderName || "",
+    unreadCount: unreadByChannel.get(channel.id) || 0,
+    memberCount: memberUsers.length,
+    members: memberUsers.map((u) => ({
+      id: String(u._id),
+      name: u.name,
+      role: u.role,
+      jobTitle: u.jobTitle || "Team Member",
+    })),
+  };
+}
+
+// Server-Sent Events stream for instant chat messages, channel updates & Chrome notifications
+chatRouter.get("/stream", (req, res) => {
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  if (typeof res.flushHeaders === "function") {
+    res.flushHeaders();
+  }
+
+  res.write(`event: connected\ndata: ${JSON.stringify({ ok: true, userId: req.user.id, now: new Date().toISOString() })}\n\n`);
+  const remove = addSseClient(req.user.id, res);
+  const keepAlive = setInterval(() => {
+    try {
+      res.write(`: ping ${Date.now()}\n\n`);
+    } catch {}
+  }, 20000);
+
+  req.on("close", () => {
+    clearInterval(keepAlive);
+    remove();
+  });
+});
+
+// Bootstrap channels, team directory, projects & unread counts
+chatRouter.get("/bootstrap", async (req, res, next) => {
+  try {
+    await ensureDefaultGeneralChannel();
+
+    const [channelsRaw, clientsRaw, usersRaw, unreadNotifsRaw] = await Promise.all([
+      ChatChannel.find().sort({ lastMessageAt: -1, createdAt: 1 }).lean(),
+      Client.find().sort({ pilot: -1, name: 1 }).lean(),
+      User.find({ isActive: true }).sort({ createdAt: 1 }).lean(),
+      UserNotification.find({ recipientUserId: String(req.user.id), isRead: false })
+        .sort({ createdAt: -1 })
+        .limit(100)
+        .lean(),
+    ]);
+
+    const visibleClients = (isAdminUser(req.user)
+      ? clientsRaw
+      : clientsRaw.filter((c) => canAccessClient(req.user, c.id))
+    ).map((c) => ({
+      id: c.id,
+      name: c.name,
+      color: c.color || "#4f46e5",
+      industry: c.industry || "",
+      logo: c.logo || "",
+    }));
+
+    const accessibleChannelsRaw = [];
+    for (const ch of channelsRaw) {
+      if (await canUserAccessChannel(req.user, ch)) {
+        accessibleChannelsRaw.push(ch);
+      }
+    }
+
+    const unreadByChannel = new Map();
+    for (const n of unreadNotifsRaw) {
+      if (n.channelId) {
+        unreadByChannel.set(n.channelId, (unreadByChannel.get(n.channelId) || 0) + 1);
+      }
+    }
+
+    const channels = await Promise.all(
+      accessibleChannelsRaw.map((ch) => formatChannelForUser(ch, req.user.id, unreadByChannel))
+    );
+
+    const typeOrder = { general: 0, project: 1, dm: 2 };
+    channels.sort((a, b) => {
+      const ta = typeOrder[a.type] ?? 9;
+      const tb = typeOrder[b.type] ?? 9;
+      if (ta !== tb) return ta - tb;
+      return String(b.lastMessageAt || "").localeCompare(String(a.lastMessageAt || ""));
+    });
+
+    const teamUsers = usersRaw.map((u) => ({
+      id: String(u._id),
+      name: u.name,
+      role: u.role,
+      jobTitle: u.jobTitle || "Team Member",
+      assignedClients: u.assignedClients || [],
+    }));
+
+    res.json({
+      ok: true,
+      channels,
+      projects: visibleClients,
+      users: teamUsers,
+      notifications: unreadNotifsRaw.map(formatUserNotification),
+      unreadNotificationsCount: unreadNotifsRaw.length,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Create a Project Channel or custom Team Channel
+chatRouter.post("/channels", async (req, res, next) => {
+  try {
+    const {
+      name = "",
+      type = "project",
+      clientId = "",
+      description = "",
+      memberUserIds = [],
+    } = req.body || {};
+
+    let resolvedType = type === "general" ? "general" : "project";
+    let resolvedClient = null;
+    if (clientId) {
+      resolvedClient = await Client.findOne({ id: clientId }).lean();
+      if (!resolvedClient) {
+        return res.status(404).json({ error: "Selected project not found" });
+      }
+      if (!canAccessClient(req.user, resolvedClient.id)) {
+        return res.status(403).json({ error: "Access denied for selected project" });
+      }
+      resolvedType = "project";
+    }
+
+    const cleanName = String(name || resolvedClient?.name || "").trim();
+    if (!cleanName) {
+      return res.status(400).json({ error: "Channel name is required" });
+    }
+
+    const slug =
+      cleanName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/(^-|-$)/g, "")
+        .slice(0, 32) || "channel";
+
+    const id = `ch-${slug}-${crypto.randomBytes(2).toString("hex")}`;
+    const explicitMembers = Array.from(
+      new Set([String(req.user.id), ...(Array.isArray(memberUserIds) ? memberUserIds.map(String) : [])])
+    );
+
+    const created = await ChatChannel.create({
+      id,
+      name: cleanName,
+      slug,
+      type: resolvedType,
+      clientId: resolvedClient?.id || "",
+      clientName: resolvedClient?.name || "",
+      color: resolvedClient?.color || "#4f46e5",
+      description:
+        String(description || "").trim() ||
+        (resolvedClient ? `Project discussion channel for ${resolvedClient.name}` : "Team channel"),
+      memberUserIds: explicitMembers,
+      createdById: String(req.user.id),
+      createdByName: req.user.name,
+      lastMessageAt: new Date().toISOString(),
+      lastMessageText: `Channel #${slug} created by ${req.user.name}`,
+      lastSenderName: req.user.name,
+    });
+
+    await ChatMessage.create({
+      id: `msg-${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}`,
+      channelId: created.id,
+      clientId: created.clientId,
+      senderUserId: String(req.user.id),
+      senderName: req.user.name,
+      senderRole: req.user.role,
+      text: resolvedClient
+        ? `Created project channel #${slug} for ${resolvedClient.name}. Sabhi assigned project members ko is channel ke Chrome notifications milenge.`
+        : `Created channel #${slug}.`,
+    });
+
+    const channelDoc = created.toObject();
+    const formattedChannel = await formatChannelForUser(channelDoc, req.user.id);
+    const recipients = await getChannelMemberUsers(channelDoc);
+    const recipientIds = recipients.map((u) => String(u._id));
+
+    pushToUsers(recipientIds, "channel_created", formattedChannel);
+
+    const others = recipients.filter((u) => String(u._id) !== String(req.user.id));
+    if (others.length > 0) {
+      await createAndPushNotifications({
+        recipientUsers: others,
+        actor: req.user,
+        type: "channel_message",
+        title: `New Project Channel: #${slug}`,
+        message: `${req.user.name} created ${resolvedClient ? `${resolvedClient.name} channel ` : ""}#${slug}`,
+        clientId: created.clientId,
+        projectName: created.clientName,
+        channelId: created.id,
+      });
+    }
+
+    res.status(201).json({ ok: true, channel: formattedChannel });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Open or create a 1-on-1 Direct Message channel with a teammate
+chatRouter.post("/dm", async (req, res, next) => {
+  try {
+    const targetUserId = String(req.body?.targetUserId || "").trim();
+    if (!targetUserId) {
+      return res.status(400).json({ error: "targetUserId is required" });
+    }
+    if (targetUserId === String(req.user.id)) {
+      return res.status(400).json({ error: "Cannot open DM with yourself" });
+    }
+    const targetUser = await User.findById(targetUserId).lean();
+    if (!targetUser || !targetUser.isActive) {
+      return res.status(404).json({ error: "Target user not found or inactive" });
+    }
+
+    const pair = [String(req.user.id), targetUserId].sort();
+    const pairId = `dm-${pair[0]}-${pair[1]}`;
+    let channelDoc = await ChatChannel.findOne({ id: pairId }).lean();
+    if (!channelDoc) {
+      const created = await ChatChannel.create({
+        id: pairId,
+        name: `${req.user.name} & ${targetUser.name}`,
+        slug: `dm-${pair[0].slice(-4)}-${pair[1].slice(-4)}`,
+        type: "dm",
+        clientId: "",
+        clientName: "Direct Message",
+        color: "#0ea5e9",
+        description: `Direct chat between ${req.user.name} and ${targetUser.name}`,
+        memberUserIds: pair,
+        createdById: String(req.user.id),
+        createdByName: req.user.name,
+        lastMessageAt: new Date().toISOString(),
+        lastMessageText: "",
+        lastSenderName: "",
+      });
+      channelDoc = created.toObject();
+    }
+
+    const formatted = await formatChannelForUser(channelDoc, req.user.id);
+    pushToUsers(pair, "channel_created", formatted);
+    res.json({ ok: true, channel: formatted });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Delete a custom channel (admin or creator, never ch-general)
+chatRouter.delete("/channels/:id", async (req, res, next) => {
+  try {
+    if (req.params.id === "ch-general") {
+      return res.status(400).json({ error: "Default #general channel cannot be deleted" });
+    }
+    const ch = await ChatChannel.findOne({ id: req.params.id }).lean();
+    if (!ch) return res.status(404).json({ error: "Channel not found" });
+    if (!isAdminUser(req.user) && String(ch.createdById) !== String(req.user.id)) {
+      return res.status(403).json({ error: "Only Admin or channel creator can delete this channel" });
+    }
+    await ChatChannel.deleteOne({ id: ch.id });
+    await ChatMessage.deleteMany({ channelId: ch.id });
+    res.json({ ok: true, deleted: true, id: ch.id });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Fetch messages for a channel (and mark unread channel notifications read)
+chatRouter.get("/channels/:id/messages", async (req, res, next) => {
+  try {
+    if (req.params.id === "ch-general") {
+      await ensureDefaultGeneralChannel();
+    }
+    const ch = await ChatChannel.findOne({ id: req.params.id }).lean();
+    if (!ch) return res.status(404).json({ error: "Channel not found" });
+    if (!(await canUserAccessChannel(req.user, ch))) {
+      return res.status(403).json({ error: "Access denied for this channel" });
+    }
+
+    const limit = Math.min(200, Math.max(20, Number(req.query.limit) || 100));
+    const messagesRaw = await ChatMessage.find({ channelId: ch.id })
+      .sort({ createdAt: -1 })
+      .limit(limit)
+      .lean();
+    messagesRaw.reverse();
+
+    await UserNotification.updateMany(
+      { recipientUserId: String(req.user.id), channelId: ch.id, isRead: false },
+      { $set: { isRead: true, readAt: new Date().toISOString() } }
+    ).catch(() => {});
+
+    const channelFormatted = await formatChannelForUser(ch, req.user.id);
+    res.json({
+      ok: true,
+      channel: channelFormatted,
+      messages: messagesRaw.map(formatMessage),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+async function publishChannelMessage({ channel, actorUser, text = "", taskId = "", attachments = [] }) {
+  const nowIso = new Date().toISOString();
+  const cleanText = String(text || "").trim();
+  const summary =
+    cleanText ||
+    (attachments.length === 1
+      ? `📎 ${attachments[0].originalName}`
+      : `📎 ${attachments.length} attachments`);
+
+  const created = await ChatMessage.create({
+    id: `msg-${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}`,
+    channelId: channel.id,
+    clientId: channel.clientId || "",
+    senderUserId: String(actorUser.id),
+    senderName: actorUser.name,
+    senderRole: actorUser.role,
+    text: cleanText,
+    taskId: String(taskId || ""),
+    attachments,
+  });
+
+  channel.lastMessageAt = nowIso;
+  channel.lastMessageText = summary.slice(0, 140);
+  channel.lastSenderName = actorUser.name;
+  await channel.save();
+
+  const formattedMsg = formatMessage(created);
+  const recipients = await getChannelMemberUsers(channel);
+  const recipientIds = recipients.map((u) => String(u._id));
+
+  pushToUsers(recipientIds, "chat_message", {
+    channelId: channel.id,
+    channelName: channel.name,
+    channelType: channel.type,
+    clientId: channel.clientId || "",
+    clientName: channel.clientName || "",
+    message: formattedMsg,
+  });
+
+  const otherMembers = recipients.filter((u) => String(u._id) !== String(actorUser.id));
+  if (otherMembers.length > 0) {
+    const notifTitle =
+      channel.type === "dm"
+        ? `Message from ${actorUser.name}`
+        : channel.type === "project"
+        ? `#${channel.slug} (${channel.clientName || channel.name}) — ${actorUser.name}`
+        : `#${channel.slug} — ${actorUser.name}`;
+
+    await createAndPushNotifications({
+      recipientUsers: otherMembers,
+      actor: actorUser,
+      type: channel.type === "dm" ? "dm_message" : "channel_message",
+      title: notifTitle,
+      message: summary.slice(0, 180),
+      clientId: channel.clientId || "",
+      projectName: channel.clientName || "",
+      taskId: String(taskId || ""),
+      channelId: channel.id,
+    });
+  }
+
+  return formattedMsg;
+}
+
+// Serve uploaded chat files (images, videos, audio, docs, archives)
+chatRouter.get("/files/:filename", (req, res) => {
+  const safeName = path.basename(req.params.filename || "");
+  const fullPath = path.join(CHAT_UPLOADS_DIR, safeName);
+  if (!safeName || !fs.existsSync(fullPath)) {
+    return res.status(404).json({ error: "Chat file not found" });
+  }
+  if (req.query.download === "1") {
+    const dlName = String(req.query.name || safeName);
+    return res.download(fullPath, path.basename(dlName));
+  }
+  res.sendFile(fullPath);
+});
+
+// Send message in a channel & trigger real-time Chrome notifications for all project/channel members
+chatRouter.post("/channels/:id/messages", async (req, res, next) => {
+  try {
+    if (req.params.id === "ch-general") {
+      await ensureDefaultGeneralChannel();
+    }
+    const ch = await ChatChannel.findOne({ id: req.params.id });
+    if (!ch) return res.status(404).json({ error: "Channel not found" });
+    if (!(await canUserAccessChannel(req.user, ch))) {
+      return res.status(403).json({ error: "Access denied for this channel" });
+    }
+
+    const text = String(req.body?.text || "").trim();
+    const attachments = Array.isArray(req.body?.attachments) ? req.body.attachments : [];
+    if (!text && attachments.length === 0) {
+      return res.status(400).json({ error: "Message text or attachment is required" });
+    }
+
+    const formattedMsg = await publishChannelMessage({
+      channel: ch,
+      actorUser: req.user,
+      text,
+      taskId: String(req.body?.taskId || ""),
+      attachments,
+    });
+    res.status(201).json({ ok: true, message: formattedMsg });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Upload any image, video, audio, PDF, doc, or file into a chat channel
+chatRouter.post("/channels/:id/upload", uploadChatFiles.array("files", 10), async (req, res, next) => {
+  try {
+    if (req.params.id === "ch-general") {
+      await ensureDefaultGeneralChannel();
+    }
+    const ch = await ChatChannel.findOne({ id: req.params.id });
+    if (!ch) return res.status(404).json({ error: "Channel not found" });
+    if (!(await canUserAccessChannel(req.user, ch))) {
+      return res.status(403).json({ error: "Access denied for this channel" });
+    }
+
+    const files = Array.isArray(req.files) ? req.files : [];
+    const text = String(req.body?.text || "").trim();
+    if (files.length === 0 && !text) {
+      return res.status(400).json({ error: "Please attach at least one file or enter a message" });
+    }
+
+    const attachments = files.map((f) => ({
+      id: `att-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
+      originalName: f.originalname || f.filename,
+      storedName: f.filename,
+      url: `/api/chat/files/${encodeURIComponent(f.filename)}`,
+      mimeType: f.mimetype || "application/octet-stream",
+      kind: detectAttachmentKind(f.mimetype, f.originalname),
+      sizeBytes: Number(f.size) || 0,
+    }));
+
+    const formattedMsg = await publishChannelMessage({
+      channel: ch,
+      actorUser: req.user,
+      text,
+      taskId: String(req.body?.taskId || ""),
+      attachments,
+    });
+
+    res.status(201).json({ ok: true, message: formattedMsg, attachments });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Notification Feed & Read Receipts for Tasks + Project Channels + DMs
+userNotificationsRouter.get("/feed", async (req, res, next) => {
+  try {
+    const rows = await UserNotification.find({ recipientUserId: String(req.user.id) })
+      .sort({ createdAt: -1 })
+      .limit(50)
+      .lean();
+    const notifications = rows.map(formatUserNotification);
+    const unreadCount = notifications.filter((n) => !n.isRead).length;
+    res.json({ ok: true, notifications, unreadCount });
+  } catch (err) {
+    next(err);
+  }
+});
+
+userNotificationsRouter.post("/read", async (req, res, next) => {
+  try {
+    const { all = false, ids = [], channelId = "", notificationId = "" } = req.body || {};
+    const nowIso = new Date().toISOString();
+    const filter = { recipientUserId: String(req.user.id), isRead: false };
+
+    if (all) {
+      await UserNotification.updateMany(filter, { $set: { isRead: true, readAt: nowIso } });
+    } else if (channelId) {
+      await UserNotification.updateMany(
+        { ...filter, channelId: String(channelId) },
+        { $set: { isRead: true, readAt: nowIso } }
+      );
+    } else if (notificationId) {
+      await UserNotification.updateOne(
+        { ...filter, id: String(notificationId) },
+        { $set: { isRead: true, readAt: nowIso } }
+      );
+    } else if (Array.isArray(ids) && ids.length > 0) {
+      await UserNotification.updateMany(
+        { ...filter, id: { $in: ids.map(String) } },
+        { $set: { isRead: true, readAt: nowIso } }
+      );
+    }
+
+    const remaining = await UserNotification.countDocuments({
+      recipientUserId: String(req.user.id),
+      isRead: false,
+    });
+    res.json({ ok: true, unreadCount: remaining });
+  } catch (err) {
+    next(err);
+  }
+});

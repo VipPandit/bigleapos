@@ -1,0 +1,23 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+
+# Local runtime databases, encryption keys, and uploaded media
+server/data/mongodb/
+server/data/uploads/
+server/data/generated-images/
+server/data/chat_uploads/
+server/data/.secret.key
+server/data/*.db
+server/data/*.db-shm
+server/data/*.db-wal
+
+# OS / Editor / Logs
+.vscode/
+.DS_Store
+Thumbs.db
+*.log
+npm-debug.log*
+

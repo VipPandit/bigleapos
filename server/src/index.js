@@ -1,0 +1,162 @@
+import "dotenv/config";
+import express from "express";
+import cors from "cors";
+import path from "node:path";
+import fs from "node:fs";
+import { fileURLToPath } from "node:url";
+
+import { connectMongo, disconnectMongo, getActiveMongoUri, MONGODB_URI } from "./mongo.js";
+import { Approval, Post } from "./models/index.js";
+import { seedIfEmpty, seedUsersIfEmpty, toUtcIso } from "./seed.js";
+import { requireAuth } from "./middleware/auth.js";
+import { authRouter, usersRouter } from "./routes/auth.js";
+import { postsRouter } from "./routes/posts.js";
+import { publishingRouter } from "./routes/publishing.js";
+import { clientsRouter } from "./routes/clients.js";
+import { workspaceRouter } from "./routes/workspace.js";
+import { pmRouter } from "./routes/pm.js";
+import { chatRouter, userNotificationsRouter } from "./routes/chat.js";
+import { ensureDefaultGeneralChannel } from "./services/realtime.js";
+import { startScheduler, getSchedulerStatus, runSchedulerTick } from "./services/scheduler.js";
+import { GENERATED_IMAGES_DIR } from "./services/aiAgents.js";
+import { verifyApprovalToken } from "./services/notifications.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PORT = Number(process.env.PORT || 4000);
+
+export function createApp() {
+  const app = express();
+  app.use(cors());
+  app.use(express.json({ limit: "10mb" }));
+
+  app.get("/api/health", async (_req, res) => {
+    const scheduler = await getSchedulerStatus().catch(() => ({}));
+    res.json({
+      ok: true,
+      service: "big-leap-os-backend",
+      database: "mongodb",
+      mongoUri: MONGODB_URI.replace(/\/\/([^:@]+):([^@]+)@/, "//***:***@"),
+      scheduler,
+      now: new Date().toISOString(),
+    });
+  });
+
+  // Serve generated ChatGPT images safely
+  app.get("/api/media/generated/:filename", (req, res) => {
+    const safeName = path.basename(req.params.filename || "");
+    const fullPath = path.join(GENERATED_IMAGES_DIR, safeName);
+    if (!safeName || !fs.existsSync(fullPath)) {
+      return res.status(404).json({ error: "Generated image not found" });
+    }
+    res.sendFile(fullPath);
+  });
+
+  // 1-Click signed Email Approval endpoint
+  app.get("/api/approvals/email-action", async (req, res) => {
+    const { postId = "", action = "approve", token = "" } = req.query;
+    if (!verifyApprovalToken(String(postId), String(token))) {
+      return res.status(403).send("<h2>Invalid or expired approval link.</h2>");
+    }
+    const post = await Post.findOne({ id: String(postId) });
+    if (!post) return res.status(404).send("<h2>Post not found.</h2>");
+
+    if (action === "approve") {
+      const scheduledAt = toUtcIso(post.scheduledDate, post.scheduledTime, post.timezone || "Asia/Kolkata");
+      post.status = "scheduled";
+      post.versionLocked = true;
+      post.scheduledAt = scheduledAt;
+      await post.save();
+
+      await Approval.create({
+        postId: post.id,
+        stage: "email",
+        approver: "Email Approver",
+        decision: "approved",
+        comment: "Approved via email link",
+        version: post.version,
+      });
+
+      if (scheduledAt <= new Date().toISOString()) {
+        await runSchedulerTick().catch(() => {});
+      }
+      const updated = await Post.findOne({ id: post.id }).lean();
+      return res.send(
+        `<h2>Approved!</h2><p>Post <strong>${updated.id}</strong> (${updated.platform}) status is now: <strong>${updated.status}</strong>.</p>`
+      );
+    }
+
+    post.status = "revision";
+    post.versionLocked = false;
+    await post.save();
+    await Approval.create({
+      postId: post.id,
+      stage: "email",
+      approver: "Email Approver",
+      decision: "changes_requested",
+      comment: "Revision requested via email link",
+      version: post.version,
+    });
+    return res.send(`<h2>Revision Requested</h2><p>Post <strong>${post.id}</strong> moved back to revision.</p>`);
+  });
+
+  app.use("/api/auth", authRouter);
+  app.use("/api/users", usersRouter);
+  app.use("/api/posts", requireAuth, postsRouter);
+  app.use("/api/publishing", requireAuth, publishingRouter);
+  app.use("/api/clients", requireAuth, clientsRouter);
+  app.use("/api/pm", requireAuth, pmRouter);
+  app.use("/api/chat", requireAuth, chatRouter);
+  app.use("/api/notifications", requireAuth, userNotificationsRouter);
+  app.use("/api", requireAuth, workspaceRouter);
+
+  const distDir = path.resolve(__dirname, "../../dist");
+  if (fs.existsSync(distDir)) {
+    app.use(express.static(distDir));
+    app.get("/{*splat}", (_req, res) => {
+      res.sendFile(path.join(distDir, "index.html"));
+    });
+  }
+
+  app.use((err, _req, res, _next) => {
+    console.error("[API Error]", err);
+    res.status(err.status || 500).json({ ok: false, error: err.message || "Internal server error" });
+  });
+
+  return app;
+}
+
+export async function startServer({ mongoUri = MONGODB_URI, port = PORT } = {}) {
+  await connectMongo(mongoUri);
+  console.log(`[Big Leap OS MongoDB] connected (${getActiveMongoUri().replace(/\/\/([^:@]+):([^@]+)@/, "//***:***@")})`);
+  await seedIfEmpty();
+  await seedUsersIfEmpty();
+  await ensureDefaultGeneralChannel();
+
+  const app = createApp();
+  const server = app.listen(port, () => {
+    console.log(`[Big Leap OS Backend] listening on http://localhost:${port}`);
+    startScheduler();
+    console.log(`[Big Leap OS Scheduler] active (polling every 15s for due scheduled posts)`);
+  });
+
+  const shutdown = async () => {
+    try {
+      server.close();
+      await disconnectMongo();
+    } catch {}
+    process.exit(0);
+  };
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
+
+  return server;
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+if (isMain) {
+  startServer().catch((err) => {
+    console.error("[Big Leap OS MongoDB Connection Failed]", err.message);
+    console.error("Set MONGODB_URI in .env (MongoDB Atlas) or start a local MongoDB server on 127.0.0.1:27017.");
+    process.exit(1);
+  });
+}

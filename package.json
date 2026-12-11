@@ -1,0 +1,42 @@
+{
+  "name": "react-vite-tailwind",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "server": "node --watch-path=server/src server/src/index.js",
+    "build": "vite build",
+    "preview": "vite preview",
+    "start": "node server/src/index.js"
+  },
+  "dependencies": {
+    "clsx": "2.1.1",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "lucide-react": "^1.81.0",
+    "mammoth": "^1.13.0",
+    "mongoose": "^9.13.1",
+    "multer": "^2.5.0",
+    "node-cron": "^4.6.0",
+    "nodemailer": "^10.6.1",
+    "react": "19.2.6",
+    "react-dom": "19.2.6",
+    "sharp": "^0.35.6",
+    "tailwind-merge": "3.4.0",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.1.17",
+    "@types/node": "22.19.17",
+    "@types/react": "19.2.7",
+    "@types/react-dom": "19.2.3",
+    "@vitejs/plugin-react": "5.1.1",
+    "mongodb-memory-server": "^11.4.0",
+    "tailwindcss": "4.1.17",
+    "typescript": "5.9.3",
+    "vite": "7.3.7",
+    "vite-plugin-singlefile": "2.3.0"
+  }
+}

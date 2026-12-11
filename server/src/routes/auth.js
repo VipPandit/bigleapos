@@ -1,0 +1,208 @@
+import { Router } from "express";
+import { Session, TeamMember, User } from "../models/index.js";
+import { hashPassword, verifyPassword, generateSessionToken } from "../utils/auth.js";
+import { formatUser, requireAuth, requireAdmin } from "../middleware/auth.js";
+
+export const authRouter = Router();
+export const usersRouter = Router();
+
+async function createSessionForUser(userDoc) {
+  const token = generateSessionToken();
+  const expiresAt = new Date(Date.now() + 7 * 24 * 3600 * 1000);
+  await Session.create({ token, userId: String(userDoc._id), expiresAt });
+  return token;
+}
+
+authRouter.post("/admin/login", async (req, res, next) => {
+  try {
+    const { email = "", password = "" } = req.body || {};
+    const user = await User.findOne({ email: email.trim().toLowerCase() });
+
+    if (!user || !verifyPassword(password, user.passwordHash)) {
+      return res.status(401).json({ error: "Invalid email or password" });
+    }
+    if (!user.isActive) {
+      return res.status(403).json({ error: "Account is disabled. Contact Super Admin." });
+    }
+    if (user.role !== "super_admin" && user.role !== "admin") {
+      return res.status(403).json({
+        error: "This login page is for Super Admin / Admin only. Please sign in at the User Login page.",
+      });
+    }
+
+    const token = await createSessionForUser(user);
+    res.json({ ok: true, token, user: formatUser(user) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+authRouter.post("/user/login", async (req, res, next) => {
+  try {
+    const { email = "", password = "" } = req.body || {};
+    const user = await User.findOne({ email: email.trim().toLowerCase() });
+
+    if (!user || !verifyPassword(password, user.passwordHash)) {
+      return res.status(401).json({ error: "Invalid email or password" });
+    }
+    if (!user.isActive) {
+      return res.status(403).json({ error: "Your account is disabled. Contact Admin." });
+    }
+    if (user.role !== "user") {
+      return res.status(403).json({
+        error: "Admin / Super Admin accounts must sign in through the Admin Login page (/admin/login).",
+      });
+    }
+
+    const token = await createSessionForUser(user);
+    res.json({ ok: true, token, user: formatUser(user) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+authRouter.get("/me", requireAuth, (req, res) => {
+  res.json({ ok: true, user: req.user });
+});
+
+authRouter.post("/logout", requireAuth, async (req, res, next) => {
+  try {
+    await Session.deleteOne({ token: req.authToken });
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+usersRouter.use(requireAuth, requireAdmin);
+
+usersRouter.get("/", async (_req, res, next) => {
+  try {
+    const rows = await User.find().sort({ createdAt: 1 }).lean();
+    const order = { super_admin: 0, admin: 1, user: 2 };
+    rows.sort((a, b) => (order[a.role] ?? 9) - (order[b.role] ?? 9));
+    res.json({ users: rows.map(formatUser) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+usersRouter.post("/", async (req, res, next) => {
+  try {
+    const {
+      name,
+      email,
+      password,
+      role = "user",
+      jobTitle = "Social Media Executive",
+      assignedClients = [],
+    } = req.body || {};
+
+    if (!name || !email || !password) {
+      return res.status(400).json({ error: "Name, email, and password are required" });
+    }
+    if (role === "super_admin") {
+      return res.status(403).json({ error: "Cannot create another super_admin" });
+    }
+    if (role === "admin" && req.user.role !== "super_admin") {
+      return res.status(403).json({ error: "Only Super Admin can create Admin accounts" });
+    }
+
+    const cleanEmail = email.trim().toLowerCase();
+    const existing = await User.findOne({ email: cleanEmail }).lean();
+    if (existing) {
+      return res.status(409).json({ error: "A user with this email already exists" });
+    }
+
+    const created = await User.create({
+      name: name.trim(),
+      email: cleanEmail,
+      passwordHash: hashPassword(password),
+      role: role === "admin" ? "admin" : "user",
+      jobTitle,
+      assignedClients: Array.isArray(assignedClients) ? assignedClients : [],
+      isActive: true,
+    });
+
+    const avatar = name.trim().split(/\s+/).map((w) => w[0]).join("").toUpperCase().slice(0, 2) || "U";
+    await TeamMember.create({
+      name: name.trim(),
+      role: jobTitle,
+      avatar,
+      clients: Array.isArray(assignedClients) ? assignedClients : [],
+      tasksCount: 0,
+      email: cleanEmail,
+    });
+
+    res.status(201).json({ user: formatUser(created) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+usersRouter.patch("/:id", async (req, res, next) => {
+  try {
+    const target = await User.findById(req.params.id);
+    if (!target) return res.status(404).json({ error: "User not found" });
+
+    if (target.role === "super_admin" && req.user.id !== String(target._id)) {
+      return res.status(403).json({ error: "Only Super Admin can modify their own account" });
+    }
+
+    const {
+      name = target.name,
+      email = target.email,
+      password,
+      role = target.role,
+      jobTitle = target.jobTitle,
+      assignedClients,
+      isActive = Boolean(target.isActive),
+    } = req.body || {};
+
+    const nextRole =
+      target.role === "super_admin"
+        ? "super_admin"
+        : role === "admin" && req.user.role === "super_admin"
+        ? "admin"
+        : role === "user"
+        ? "user"
+        : target.role;
+
+    target.name = name.trim();
+    target.email = email.trim().toLowerCase();
+    if (password && String(password).trim().length >= 4) {
+      target.passwordHash = hashPassword(String(password).trim());
+    }
+    target.role = nextRole;
+    target.jobTitle = jobTitle;
+    if (Array.isArray(assignedClients)) target.assignedClients = assignedClients;
+    target.isActive = Boolean(isActive);
+    await target.save();
+
+    if (!target.isActive) {
+      await Session.deleteMany({ userId: String(target._id) });
+    }
+
+    res.json({ user: formatUser(target) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+usersRouter.delete("/:id", async (req, res, next) => {
+  try {
+    const target = await User.findById(req.params.id);
+    if (!target) return res.status(404).json({ error: "User not found" });
+    if (target.role === "super_admin") {
+      return res.status(403).json({ error: "Super Admin account cannot be deleted" });
+    }
+    if (String(target._id) === req.user.id) {
+      return res.status(400).json({ error: "Cannot delete your own logged-in account" });
+    }
+    await User.deleteOne({ _id: target._id });
+    await Session.deleteMany({ userId: String(target._id) });
+    res.json({ deleted: true, id: String(target._id) });
+  } catch (err) {
+    next(err);
+  }
+});

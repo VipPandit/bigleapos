@@ -1,0 +1,400 @@
+import { createContext, ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { api, apiUrl, getAuthToken } from "../lib/api";
+import {
+  ChromeNotifState,
+  getChromeNotifStatus,
+  registerNotificationWorker,
+  requestChromeNotifPermission,
+  triggerChromeOsNotification,
+} from "../lib/chromeNotifications";
+
+export type WidgetMode = "minimized" | "dock" | "expanded";
+
+const SEEN_KEY = "bigleap_seen_notif_ids_v1";
+
+function loadSeenIds(): Set<string> {
+  try {
+    const raw = localStorage.getItem(SEEN_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(parsed) ? parsed.slice(-200) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveSeenIds(set: Set<string>) {
+  try {
+    localStorage.setItem(SEEN_KEY, JSON.stringify(Array.from(set).slice(-200)));
+  } catch { }
+}
+
+function playSoftPing() {
+  try {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(660, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.08);
+    gain.gain.setValueAtTime(0.05, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.19);
+  } catch { }
+}
+
+interface ChatContextValue {
+  user: any;
+  mode: WidgetMode;
+  setMode: (m: WidgetMode) => void;
+  embeddedOpen: boolean;
+  setEmbeddedOpen: (open: boolean) => void;
+  channels: any[];
+  projects: any[];
+  teamUsers: any[];
+  activeChannelId: string;
+  setActiveChannelId: (id: string) => void;
+  messages: any[];
+  loadingMsgs: boolean;
+  sseConnected: boolean;
+  chromeStatus: { state: ChromeNotifState; isSecure: boolean; localhostUrl: string };
+  requestChromePermission: () => Promise<void>;
+  testChromeNotification: () => void;
+  refreshBootstrap: () => Promise<void>;
+  appendMessage: (msg: any) => void;
+  unreadNotifications: any[];
+  livePopups: any[];
+  dismissPopup: (id: string) => void;
+  totalBadge: number;
+  initialCreateProject: { clientId: string; clientName: string } | null;
+  clearInitialCreateProject: () => void;
+  onOpenPmTasks?: (clientId?: string) => void;
+}
+
+const ChatContext = createContext<ChatContextValue | null>(null);
+
+export function ChatProvider({
+  user,
+  onOpenPmTasks,
+  children,
+}: {
+  user: any;
+  onOpenPmTasks?: (clientId?: string) => void;
+  children: ReactNode;
+}) {
+  const [mode, setMode] = useState<WidgetMode>("minimized");
+  const [embeddedOpen, setEmbeddedOpen] = useState(false);
+  const [channels, setChannels] = useState<any[]>([]);
+  const [projects, setProjects] = useState<any[]>([]);
+  const [teamUsers, setTeamUsers] = useState<any[]>([]);
+  const [activeChannelId, setActiveChannelId] = useState<string>("ch-general");
+  const [messages, setMessages] = useState<any[]>([]);
+  const [loadingMsgs, setLoadingMsgs] = useState(false);
+  const [sseConnected, setSseConnected] = useState(false);
+  const [chromeStatus, setChromeStatus] = useState(() => getChromeNotifStatus());
+  const [unreadNotifications, setUnreadNotifications] = useState<any[]>([]);
+  const [livePopups, setLivePopups] = useState<any[]>([]);
+  const [initialCreateProject, setInitialCreateProject] = useState<{
+    clientId: string;
+    clientName: string;
+  } | null>(null);
+
+  const seenNotifIdsRef = useRef<Set<string>>(loadSeenIds());
+  const bootstrappedNotifsRef = useRef(false);
+  const activeChannelRef = useRef(activeChannelId);
+  const chatVisibleRef = useRef(false);
+
+  useEffect(() => {
+    activeChannelRef.current = activeChannelId;
+  }, [activeChannelId]);
+
+  useEffect(() => {
+    chatVisibleRef.current = mode !== "minimized" || embeddedOpen;
+  }, [mode, embeddedOpen]);
+
+  const totalUnreadMessages = useMemo(
+    () => channels.reduce((sum, c) => sum + (Number(c.unreadCount) || 0), 0),
+    [channels]
+  );
+  const taskUnreadCount = useMemo(
+    () =>
+      unreadNotifications.filter((n) =>
+        ["task_assigned", "task_updated", "project_added"].includes(n.type)
+      ).length,
+    [unreadNotifications]
+  );
+  const totalBadge = totalUnreadMessages + taskUnreadCount;
+
+  function fireChromeAndToastNotification(notif: any) {
+    if (!notif || !notif.id) return;
+    if (seenNotifIdsRef.current.has(notif.id)) return;
+    seenNotifIdsRef.current.add(notif.id);
+    saveSeenIds(seenNotifIdsRef.current);
+
+    playSoftPing();
+
+    setLivePopups((prev) => [notif, ...prev].slice(0, 3));
+    setTimeout(() => {
+      setLivePopups((prev) => prev.filter((x) => x.id !== notif.id));
+    }, 7000);
+
+    triggerChromeOsNotification({
+      title: notif.title || "Big Leap OS Notification",
+      body: notif.message || "",
+      tag: notif.id,
+      data: {
+        channelId: notif.channelId || "",
+        taskId: notif.taskId || "",
+        clientId: notif.clientId || "",
+      },
+      onClick: () => {
+        if (notif.channelId) {
+          setActiveChannelId(notif.channelId);
+          setMode("dock");
+        } else if (notif.taskId && onOpenPmTasks) {
+          onOpenPmTasks(notif.clientId);
+        }
+      },
+    });
+  }
+
+  async function requestChromePermission() {
+    await requestChromeNotifPermission();
+    setChromeStatus(getChromeNotifStatus());
+    window.dispatchEvent(new CustomEvent("bigleap:chrome-status"));
+  }
+
+  function testChromeNotification() {
+    triggerChromeOsNotification({
+      title: "Big Leap Test Notification",
+      body: "Chrome desktop alerts bilkul sahi kaam kar rahe hain!",
+      tag: `test-${Date.now()}`,
+    });
+  }
+
+  function appendMessage(msg: any) {
+    if (!msg?.id) return;
+    setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+  }
+
+  async function refreshBootstrap() {
+    if (!user?.id) return;
+    try {
+      const res = await api.getChatBootstrap();
+      setChannels(res.channels || []);
+      setProjects(res.projects || []);
+      setTeamUsers(res.users || []);
+      const serverNotifs = res.notifications || [];
+      setUnreadNotifications(serverNotifs);
+
+      if (!bootstrappedNotifsRef.current) {
+        const now = Date.now();
+        for (const n of serverNotifs) {
+          const ageMs = n.createdAt ? now - new Date(n.createdAt).getTime() : 999999;
+          if (ageMs <= 30000 && !seenNotifIdsRef.current.has(n.id)) {
+            fireChromeAndToastNotification(n);
+          } else {
+            seenNotifIdsRef.current.add(n.id);
+          }
+        }
+        saveSeenIds(seenNotifIdsRef.current);
+        bootstrappedNotifsRef.current = true;
+      } else {
+        for (const n of serverNotifs) {
+          if (!seenNotifIdsRef.current.has(n.id)) {
+            fireChromeAndToastNotification(n);
+          }
+        }
+      }
+    } catch { }
+  }
+
+  async function loadMessages(channelId: string) {
+    if (!channelId || !user?.id) return;
+    setLoadingMsgs(true);
+    try {
+      const res = await api.getChannelMessages(channelId);
+      setMessages(res.messages || []);
+      setChannels((prev) => prev.map((c) => (c.id === channelId ? { ...c, unreadCount: 0 } : c)));
+    } catch {
+      // handled in UI if needed
+    } finally {
+      setLoadingMsgs(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!user?.id) return;
+    registerNotificationWorker();
+    refreshBootstrap();
+
+    const syncChromeStatus = () => setChromeStatus(getChromeNotifStatus());
+    window.addEventListener("bigleap:chrome-status", syncChromeStatus);
+
+    const onSwMsg = (event: MessageEvent) => {
+      if (event.data?.type === "bigleap:notif-click") {
+        const d = event.data.data || {};
+        if (d.channelId) {
+          setActiveChannelId(d.channelId);
+          setMode("dock");
+        } else if (d.taskId && onOpenPmTasks) {
+          onOpenPmTasks(d.clientId);
+        }
+      }
+    };
+    navigator.serviceWorker?.addEventListener?.("message", onSwMsg);
+
+    const token = getAuthToken();
+    let es: EventSource | null = null;
+    if (token && typeof EventSource !== "undefined") {
+      es = new EventSource(apiUrl(`/api/chat/stream?token=${encodeURIComponent(token)}`));
+      es.addEventListener("connected", () => setSseConnected(true));
+      es.addEventListener("chat_message", (ev: MessageEvent) => {
+        try {
+          const payload = JSON.parse(ev.data);
+          const msg = payload?.message;
+          if (!msg) return;
+
+          if (payload.channelId === activeChannelRef.current && chatVisibleRef.current) {
+            appendMessage(msg);
+            api.markNotificationsRead({ channelId: payload.channelId }).catch(() => { });
+          }
+          setChannels((prev) =>
+            prev.map((c) => {
+              if (c.id !== payload.channelId) return c;
+              const viewing = payload.channelId === activeChannelRef.current && chatVisibleRef.current;
+              const isSelf = String(msg.senderUserId) === String(user.id);
+              return {
+                ...c,
+                lastMessageAt: msg.createdAt,
+                lastMessageText: msg.text || (msg.attachments?.length ? "📎 Attachment" : ""),
+                lastSenderName: msg.senderName,
+                unreadCount: viewing || isSelf ? c.unreadCount : (Number(c.unreadCount) || 0) + 1,
+              };
+            })
+          );
+        } catch { }
+      });
+      es.addEventListener("channel_created", () => {
+        refreshBootstrap();
+      });
+      es.addEventListener("notification", (ev: MessageEvent) => {
+        try {
+          const notif = JSON.parse(ev.data);
+          if (!notif?.id) return;
+          setUnreadNotifications((prev) => (prev.some((n) => n.id === notif.id) ? prev : [notif, ...prev]));
+          const viewingSameChannel =
+            notif.channelId &&
+            notif.channelId === activeChannelRef.current &&
+            chatVisibleRef.current &&
+            document.visibilityState === "visible";
+          if (!viewingSameChannel) {
+            fireChromeAndToastNotification(notif);
+          } else {
+            seenNotifIdsRef.current.add(notif.id);
+            saveSeenIds(seenNotifIdsRef.current);
+          }
+          window.dispatchEvent(new CustomEvent("bigleap:notification", { detail: notif }));
+        } catch { }
+      });
+      es.onerror = () => setSseConnected(false);
+    }
+
+    const fallbackInterval = setInterval(() => {
+      refreshBootstrap();
+      if (chatVisibleRef.current && activeChannelRef.current) {
+        api
+          .getChannelMessages(activeChannelRef.current)
+          .then((res) => setMessages(res.messages || []))
+          .catch(() => { });
+      }
+    }, 3000);
+
+    return () => {
+      es?.close();
+      clearInterval(fallbackInterval);
+      window.removeEventListener("bigleap:chrome-status", syncChromeStatus);
+      navigator.serviceWorker?.removeEventListener?.("message", onSwMsg);
+    };
+  }, [user?.id]);
+
+  useEffect(() => {
+    const handler = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail || {};
+      const targetClientId = detail.clientId || "";
+      const targetClientName = detail.clientName || "";
+      const targetChannelId = detail.channelId || "";
+
+      if (targetChannelId) {
+        setActiveChannelId(targetChannelId);
+        if (!embeddedOpen) setMode((m) => (m === "minimized" ? "dock" : m));
+        return;
+      }
+
+      if (targetClientId) {
+        const existing = channels.find((c) => c.type === "project" && c.clientId === targetClientId);
+        if (existing) {
+          setActiveChannelId(existing.id);
+          if (!embeddedOpen) setMode((m) => (m === "minimized" ? "dock" : m));
+        } else {
+          if (!embeddedOpen) setMode("expanded");
+          setInitialCreateProject({ clientId: targetClientId, clientName: targetClientName || targetClientId });
+        }
+      } else if (!embeddedOpen) {
+        setMode((m) => (m === "minimized" ? "dock" : m));
+      }
+    };
+    window.addEventListener("bigleap:open-channel", handler);
+    return () => window.removeEventListener("bigleap:open-channel", handler);
+  }, [channels, embeddedOpen]);
+
+  useEffect(() => {
+    if ((mode !== "minimized" || embeddedOpen) && activeChannelId && user?.id) {
+      loadMessages(activeChannelId);
+    }
+  }, [mode, embeddedOpen, activeChannelId, user?.id]);
+
+  return (
+    <ChatContext.Provider
+      value={{
+        user,
+        mode,
+        setMode,
+        embeddedOpen,
+        setEmbeddedOpen,
+        channels,
+        projects,
+        teamUsers,
+        activeChannelId,
+        setActiveChannelId,
+        messages,
+        loadingMsgs,
+        sseConnected,
+        chromeStatus,
+        requestChromePermission,
+        testChromeNotification,
+        refreshBootstrap,
+        appendMessage,
+        unreadNotifications,
+        livePopups,
+        dismissPopup: (id: string) => setLivePopups((prev) => prev.filter((x) => x.id !== id)),
+        totalBadge,
+        initialCreateProject,
+        clearInitialCreateProject: () => setInitialCreateProject(null),
+        onOpenPmTasks,
+      }}
+    >
+      {children}
+    </ChatContext.Provider>
+  );
+}
+
+export function useTeamChat() {
+  const ctx = useContext(ChatContext);
+  if (!ctx) throw new Error("useTeamChat must be used inside ChatProvider");
+  return ctx;
+}
