@@ -19,7 +19,7 @@ export async function connectMongo(uri = MONGODB_URI) {
 
   try {
     await mongoose.connect(uri, {
-      serverSelectionTimeoutMS: 3500,
+      serverSelectionTimeoutMS: process.env.MONGODB_URI ? 15000 : 3500,
     });
     activeMongoUri = uri;
     return mongoose.connection;
