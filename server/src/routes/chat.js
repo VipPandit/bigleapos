@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import mongoose from "mongoose";
 import multer from "multer";
 import { ChatChannel, ChatMessage, Client, User, UserNotification } from "../models/index.js";
 import { canAccessClient, isAdminUser } from "../middleware/auth.js";
@@ -44,6 +45,61 @@ function detectAttachmentKind(mime = "", originalName = "") {
   if (m.startsWith("video/") || /\.(mp4|webm|mov|m4v|avi|mkv)$/.test(ext)) return "video";
   if (m.startsWith("audio/") || /\.(mp3|wav|ogg|m4a|aac)$/.test(ext)) return "audio";
   return "file";
+}
+
+function getChatBucket() {
+  if (mongoose.connection.readyState !== 1 || !mongoose.connection.db) return null;
+  return new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: "chat_files" });
+}
+
+async function saveFileToGridFs(localPath, filename, metadata = {}) {
+  const bucket = getChatBucket();
+  if (!bucket || !localPath || !fs.existsSync(localPath)) return false;
+  await new Promise((resolve, reject) => {
+    const up = bucket.openUploadStream(filename, { metadata });
+    const rs = fs.createReadStream(localPath);
+    rs.on("error", reject);
+    up.on("error", reject);
+    up.on("finish", resolve);
+    rs.pipe(up);
+  });
+  return true;
+}
+
+const restoreInFlight = new Map();
+
+async function ensureChatFileOnDisk(filename, fullPath) {
+  if (!filename) return false;
+  if (fs.existsSync(fullPath)) return true;
+  if (restoreInFlight.has(filename)) {
+    return restoreInFlight.get(filename);
+  }
+  const job = (async () => {
+    const bucket = getChatBucket();
+    if (!bucket) return false;
+    const found = await bucket.find({ filename }).limit(1).toArray();
+    if (!found || found.length === 0) return false;
+
+    fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+    const tmpPath = `${fullPath}.tmp-${Date.now()}`;
+    await new Promise((resolve, reject) => {
+      const ds = bucket.openDownloadStreamByName(filename);
+      const ws = fs.createWriteStream(tmpPath);
+      ds.on("error", reject);
+      ws.on("error", reject);
+      ws.on("finish", resolve);
+      ds.pipe(ws);
+    });
+    fs.renameSync(tmpPath, fullPath);
+    return true;
+  })()
+    .catch(() => false)
+    .finally(() => {
+      restoreInFlight.delete(filename);
+    });
+
+  restoreInFlight.set(filename, job);
+  return job;
 }
 
 export const chatRouter = Router();
@@ -371,6 +427,13 @@ chatRouter.delete("/channels/:id", async (req, res, next) => {
     }
     await ChatChannel.deleteOne({ id: ch.id });
     await ChatMessage.deleteMany({ channelId: ch.id });
+    try {
+      const bucket = getChatBucket();
+      if (bucket) {
+        const files = await bucket.find({ "metadata.channelId": ch.id }).toArray();
+        await Promise.all(files.map((f) => bucket.delete(f._id).catch(() => {})));
+      }
+    } catch {}
     res.json({ ok: true, deleted: true, id: ch.id });
   } catch (err) {
     next(err);
@@ -473,18 +536,23 @@ async function publishChannelMessage({ channel, actorUser, text = "", taskId = "
   return formattedMsg;
 }
 
-// Serve uploaded chat files (images, videos, audio, docs, archives)
-chatRouter.get("/files/:filename", (req, res) => {
-  const safeName = path.basename(req.params.filename || "");
-  const fullPath = path.join(CHAT_UPLOADS_DIR, safeName);
-  if (!safeName || !fs.existsSync(fullPath)) {
-    return res.status(404).json({ error: "Chat file not found" });
+// Serve uploaded chat files (restores automatically from MongoDB GridFS backup if disk reset)
+chatRouter.get("/files/:filename", async (req, res, next) => {
+  try {
+    const safeName = path.basename(req.params.filename || "");
+    const fullPath = path.join(CHAT_UPLOADS_DIR, safeName);
+    const exists = safeName ? await ensureChatFileOnDisk(safeName, fullPath) : false;
+    if (!exists) {
+      return res.status(404).json({ error: "Chat file not found" });
+    }
+    if (req.query.download === "1") {
+      const dlName = path.basename(String(req.query.name || safeName));
+      return res.download(fullPath, dlName);
+    }
+    res.sendFile(fullPath);
+  } catch (err) {
+    next(err);
   }
-  if (req.query.download === "1") {
-    const dlName = String(req.query.name || safeName);
-    return res.download(fullPath, path.basename(dlName));
-  }
-  res.sendFile(fullPath);
 });
 
 // Send message in a channel & trigger real-time Chrome notifications for all project/channel members
@@ -535,6 +603,17 @@ chatRouter.post("/channels/:id/upload", uploadChatFiles.array("files", 10), asyn
     if (files.length === 0 && !text) {
       return res.status(400).json({ error: "Please attach at least one file or enter a message" });
     }
+
+    // Persist every uploaded file to MongoDB GridFS backup so Render restarts/redeploys never lose chat media
+    await Promise.all(
+      files.map((f) =>
+        saveFileToGridFs(f.path, f.filename, {
+          channelId: ch.id,
+          originalName: f.originalname || f.filename,
+          mimeType: f.mimetype || "application/octet-stream",
+        }).catch(() => false)
+      )
+    );
 
     const attachments = files.map((f) => ({
       id: `att-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,

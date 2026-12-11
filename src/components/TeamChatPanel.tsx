@@ -781,7 +781,11 @@ export function TeamChatPanel({
                                 </button>
                                 <div className="flex items-center justify-between gap-2 text-[10px] opacity-80">
                                   <span className="truncate">{att.originalName}</span>
-                                  <a href={dlUrl} className="inline-flex items-center gap-0.5 hover:underline shrink-0">
+                                  <a
+                                    href={dlUrl}
+                                    download={att.originalName || "image"}
+                                    className="inline-flex items-center gap-0.5 hover:underline shrink-0"
+                                  >
                                     <Download className="h-3 w-3" /> Save
                                   </a>
                                 </div>
@@ -802,7 +806,11 @@ export function TeamChatPanel({
                                     <Film className="h-3 w-3 shrink-0" />
                                     <span className="truncate">{att.originalName}</span>
                                   </span>
-                                  <a href={dlUrl} className="inline-flex items-center gap-0.5 hover:underline shrink-0">
+                                  <a
+                                    href={dlUrl}
+                                    download={att.originalName || "video"}
+                                    className="inline-flex items-center gap-0.5 hover:underline shrink-0"
+                                  >
                                     <Download className="h-3 w-3" /> Download
                                   </a>
                                 </div>
@@ -818,7 +826,11 @@ export function TeamChatPanel({
                                     <Music className="h-3 w-3 shrink-0" />
                                     <span className="truncate">{att.originalName}</span>
                                   </span>
-                                  <a href={dlUrl} className="hover:underline shrink-0">
+                                  <a
+                                    href={dlUrl}
+                                    download={att.originalName || "audio"}
+                                    className="hover:underline shrink-0"
+                                  >
                                     Download
                                   </a>
                                 </div>
@@ -829,6 +841,7 @@ export function TeamChatPanel({
                             <a
                               key={att.id}
                               href={dlUrl}
+                              download={att.originalName || "file"}
                               className={`flex items-center gap-2.5 p-2 rounded-xl border transition-colors ${
                                 isMine
                                   ? "bg-white/10 border-white/20 text-white hover:bg-white/15"
