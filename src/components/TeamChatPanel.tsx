@@ -7,6 +7,7 @@ import {
   Bell,
   BellOff,
   CheckCheck,
+  Clipboard,
   Download,
   FileText,
   Film,
@@ -496,6 +497,72 @@ export function TeamChatPanel({
     setPendingFiles((prev) => [...prev, ...incoming].slice(0, 10));
   }
 
+  function namePastedScreenshot(file: File, idx = 0): File {
+    const isGeneric = !file.name || /^image\.(png|jpe?g|webp|gif)$/i.test(file.name) || file.name === "blob";
+    if (!isGeneric) return file;
+    const ext = (file.type.split("/")[1] || "png").replace(/[^a-z0-9]/gi, "") || "png";
+    const stamp = new Date().toISOString().slice(11, 19).replace(/:/g, "-");
+    return new File([file], `screenshot-${stamp}${idx > 0 ? `-${idx + 1}` : ""}.${ext}`, {
+      type: file.type || "image/png",
+    });
+  }
+
+  function handleClipboardPaste(e: React.ClipboardEvent) {
+    const cd = e.clipboardData;
+    if (!cd) return;
+    const pastedImages: File[] = [];
+    if (cd.items && cd.items.length > 0) {
+      for (let i = 0; i < cd.items.length; i++) {
+        const item = cd.items[i];
+        if (item.kind === "file") {
+          const f = item.getAsFile();
+          if (f) pastedImages.push(namePastedScreenshot(f, pastedImages.length));
+        }
+      }
+    }
+    if (pastedImages.length === 0 && cd.files && cd.files.length > 0) {
+      for (let i = 0; i < cd.files.length; i++) {
+        const f = cd.files[i];
+        if (f) pastedImages.push(namePastedScreenshot(f, pastedImages.length));
+      }
+    }
+    if (pastedImages.length > 0) {
+      if (!cd.getData("text/plain")) {
+        e.preventDefault();
+      }
+      addFiles(pastedImages);
+      requestAnimationFrame(() => textareaRef.current?.focus());
+    }
+  }
+
+  async function handlePasteScreenshotClick() {
+    setChatError("");
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.read === "function") {
+        const items = await navigator.clipboard.read();
+        const files: File[] = [];
+        for (const item of items) {
+          const imageType = item.types.find((t) => t.startsWith("image/"));
+          if (imageType) {
+            const blob = await item.getType(imageType);
+            const ext = (imageType.split("/")[1] || "png").replace(/[^a-z0-9]/gi, "") || "png";
+            const stamp = new Date().toISOString().slice(11, 19).replace(/:/g, "-");
+            files.push(new File([blob], `screenshot-${stamp}.${ext}`, { type: imageType }));
+          }
+        }
+        if (files.length > 0) {
+          addFiles(files);
+          requestAnimationFrame(() => textareaRef.current?.focus());
+          return;
+        }
+      }
+    } catch {
+      // Fallback below to Ctrl+V prompt
+    }
+    textareaRef.current?.focus();
+    setChatError("Screenshot copy karke yahan Ctrl+V (ya Cmd+V) press karein — turant attach ho jayega!");
+  }
+
   async function handleSend(e?: React.FormEvent) {
     e?.preventDefault();
     if (!activeChannel?.id || sending) return;
@@ -610,6 +677,7 @@ export function TeamChatPanel({
   return (
     <div
       className="flex flex-col md:flex-row w-full h-full min-h-0 overflow-hidden bg-white relative"
+      onPaste={handleClipboardPaste}
       onDragOver={(e) => {
         e.preventDefault();
         setDraggingOver(true);
@@ -1804,6 +1872,15 @@ export function TeamChatPanel({
 
           <button
             type="button"
+            onClick={() => void handlePasteScreenshotClick()}
+            className="h-9 px-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 inline-flex items-center justify-center shrink-0"
+            title="Paste Screenshot from Clipboard (or press Ctrl+V anywhere in chat)"
+          >
+            <Clipboard className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
             onClick={openMentionManually}
             className="h-9 px-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 inline-flex items-center justify-center shrink-0"
             title="Tag someone (@mention)"
@@ -1878,8 +1955,8 @@ export function TeamChatPanel({
             }}
             placeholder={
               activeChannel
-                ? `Message ${activeChannel.type === "dm" ? activeChannel.name : `#${activeChannel.slug || activeChannel.name}`} (@ to tag, emoji)...`
-                : "Write message, @ to tag, or attach file..."
+                ? `Message ${activeChannel.type === "dm" ? activeChannel.name : `#${activeChannel.slug || activeChannel.name}`} (@ tag, emoji, Ctrl+V screenshot)...`
+                : "Write message, @ tag, or Ctrl+V screenshot..."
             }
             className="flex-1 min-w-0 resize-none px-3 py-2 text-xs border border-slate-200 rounded-xl bg-slate-50 focus:bg-white focus:outline-none focus:border-indigo-400 max-h-24"
           />
