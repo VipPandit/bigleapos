@@ -12,7 +12,6 @@ import {
   FileText,
   Film,
   Hash,
-  ImagePlus,
   Maximize2,
   Minimize2,
   Minus,
@@ -76,7 +75,7 @@ function renderMessageWithMentions(text: string, isMine: boolean, usersList: any
         <span
           key={idx}
           className={`inline-block px-1 py-0.2 rounded font-semibold ${
-            isMine ? "bg-white/20 text-white" : "bg-indigo-100 text-indigo-800"
+            isMine ? "bg-emerald-200/80 text-emerald-950" : "bg-indigo-100 text-indigo-800"
           }`}
         >
           {part}
@@ -1480,7 +1479,7 @@ export function TeamChatPanel({
                       highlightedMsgId === m.id ? "ring-2 ring-emerald-400 ring-offset-2" : ""
                     } ${
                       isMine
-                        ? "bg-indigo-600 text-white rounded-br-sm"
+                        ? "bg-[#d9fdd3] text-slate-900 border border-emerald-200 rounded-br-sm"
                         : "bg-white text-slate-800 border border-slate-200 rounded-bl-sm"
                     }`}
                   >
@@ -1502,11 +1501,11 @@ export function TeamChatPanel({
                         onClick={() => scrollToMessage(m.replyTo.messageId)}
                         className={`w-full text-left px-2.5 py-1.5 rounded-lg border-l-4 text-[11px] block transition-opacity hover:opacity-90 ${
                           isMine
-                            ? "bg-black/20 border-emerald-400 text-indigo-50"
+                            ? "bg-white/70 border-emerald-600 text-slate-800"
                             : "bg-slate-100 border-indigo-500 text-slate-700"
                         }`}
                       >
-                        <div className={`font-bold text-[10px] truncate ${isMine ? "text-emerald-300" : "text-indigo-700"}`}>
+                        <div className={`font-bold text-[10px] truncate ${isMine ? "text-emerald-700" : "text-indigo-700"}`}>
                           {m.replyTo.senderName || "Team"}
                         </div>
                         <div className="truncate opacity-85">
@@ -1634,7 +1633,7 @@ export function TeamChatPanel({
                               onClick={() => handleDownloadAttachment(att, dlUrl)}
                               className={`w-full text-left flex items-center gap-2.5 p-2 rounded-xl border transition-colors ${
                                 isMine
-                                  ? "bg-white/10 border-white/20 text-white hover:bg-white/15"
+                                  ? "bg-white/65 border-emerald-200 text-slate-900 hover:bg-white/90"
                                   : "bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100"
                               }`}
                             >
@@ -1660,16 +1659,16 @@ export function TeamChatPanel({
 
                     <div
                       className={`text-[9px] flex items-center justify-end gap-1 ${
-                        isMine ? "text-indigo-200" : "text-slate-400"
+                        isMine ? "text-slate-500" : "text-slate-400"
                       }`}
                     >
-                      {m.editedAt && <span className="italic opacity-80">edited •</span>}
+                      {m.editedAt && <span className="italic opacity-85">edited •</span>}
                       <span>{formatTime(m.createdAt)}</span>
                       {isMine && (
                         <span title={seenTooltip} className="inline-flex items-center">
                           <CheckCheck
                             className={`h-3.5 w-3.5 ${
-                              isSeenByOthers ? "text-sky-300" : "text-indigo-200/70"
+                              isSeenByOthers ? "text-[#0284c7]" : "text-slate-400"
                             }`}
                           />
                         </span>
@@ -1863,11 +1862,10 @@ export function TeamChatPanel({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="h-9 px-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 inline-flex items-center gap-1 text-xs font-semibold shrink-0"
+            className="h-9 px-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 inline-flex items-center justify-center shrink-0"
             title="Upload Image, Video, Audio, PDF or Document"
           >
             <Paperclip className="h-4 w-4 text-indigo-600" />
-            <ImagePlus className="h-3.5 w-3.5 text-emerald-600 hidden sm:inline" />
           </button>
 
           <button
