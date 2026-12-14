@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { useTeamChat } from "../context/ChatContext";
+import { CallOverlay } from "./CallOverlay";
 import { TeamChatPanel } from "./TeamChatPanel";
 import { Bell, CheckSquare, MessageCircle, Volume2, VolumeX, X } from "lucide-react";
 
@@ -30,6 +31,8 @@ export function EmbeddedTeamChat() {
     testChromeNotification,
     refreshBootstrap,
     appendMessage,
+    updateMessage,
+    startCall,
     initialCreateProject,
     clearInitialCreateProject,
   } = useTeamChat();
@@ -60,6 +63,8 @@ export function EmbeddedTeamChat() {
         onTestChrome={testChromeNotification}
         onRefresh={refreshBootstrap}
         onAppendMessage={appendMessage}
+        onUpdateMessage={updateMessage}
+        onStartCall={startCall}
         initialCreateProject={initialCreateProject}
         onClearInitialCreateProject={clearInitialCreateProject}
       />
@@ -90,6 +95,8 @@ export function TeamChatWidget() {
     openNotificationTarget,
     refreshBootstrap,
     appendMessage,
+    updateMessage,
+    startCall,
     livePopups,
     dismissPopup,
     totalBadge,
@@ -102,6 +109,7 @@ export function TeamChatWidget() {
 
   return (
     <>
+      <CallOverlay />
       {/* WhatsApp-Style Live Floating Notification Popups (Above Project & Workspace UI) */}
       {livePopups.length > 0 && (
         <div className="fixed top-4 right-4 z-[80] space-y-2.5 w-80 sm:w-96 max-w-[94vw]">
@@ -244,6 +252,8 @@ export function TeamChatWidget() {
                 onTestChrome={testChromeNotification}
                 onRefresh={refreshBootstrap}
                 onAppendMessage={appendMessage}
+                onUpdateMessage={updateMessage}
+                onStartCall={startCall}
                 onModeChange={setMode}
                 initialCreateProject={initialCreateProject}
                 onClearInitialCreateProject={clearInitialCreateProject}

@@ -72,6 +72,58 @@ export async function playNotificationSound(): Promise<void> {
   } catch {}
 }
 
+let callRingInterval: number | null = null;
+
+async function playRingBurst() {
+  if (isSoundMuted()) return;
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    if (ctx.state === "suspended") {
+      await ctx.resume().catch(() => {});
+    }
+    if (ctx.state !== "running") return;
+
+    const now = ctx.currentTime;
+    const rings = [
+      { freq: 659.25, start: 0, dur: 0.16 },
+      { freq: 783.99, start: 0.17, dur: 0.22 },
+      { freq: 659.25, start: 0.55, dur: 0.16 },
+      { freq: 783.99, start: 0.72, dur: 0.24 },
+    ];
+    for (const r of rings) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(r.freq, now + r.start);
+      gain.gain.setValueAtTime(0.0001, now + r.start);
+      gain.gain.linearRampToValueAtTime(0.16, now + r.start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + r.start + r.dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + r.start);
+      osc.stop(now + r.start + r.dur + 0.02);
+    }
+  } catch {}
+}
+
+export function startCallRingtone(): void {
+  stopCallRingtone();
+  if (typeof window === "undefined") return;
+  void playRingBurst();
+  callRingInterval = window.setInterval(() => {
+    void playRingBurst();
+  }, 2400);
+}
+
+export function stopCallRingtone(): void {
+  if (typeof window === "undefined") return;
+  if (callRingInterval !== null) {
+    window.clearInterval(callRingInterval);
+    callRingInterval = null;
+  }
+}
+
 export function registerNotificationWorker(): Promise<ServiceWorkerRegistration | null> {
   if (typeof window === "undefined" || !("serviceWorker" in navigator) || !window.isSecureContext) {
     return Promise.resolve(null);

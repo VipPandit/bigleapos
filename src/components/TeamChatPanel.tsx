@@ -6,6 +6,7 @@ import {
   AtSign,
   Bell,
   BellOff,
+  CheckCheck,
   Download,
   FileText,
   Film,
@@ -14,9 +15,14 @@ import {
   Maximize2,
   Minimize2,
   Minus,
+  MonitorUp,
   Music,
   Paperclip,
+  Pencil,
+  Phone,
+  PhoneCall,
   Plus,
+  Reply,
   Send,
   Smile,
   Sparkles,
@@ -24,6 +30,7 @@ import {
   Upload,
   UserCheck,
   Users,
+  Video,
   Volume2,
   VolumeX,
   X,
@@ -113,6 +120,8 @@ export function TeamChatPanel({
   onTestChrome,
   onRefresh,
   onAppendMessage,
+  onUpdateMessage,
+  onStartCall,
   onModeChange,
   initialCreateProject,
   onClearInitialCreateProject,
@@ -135,6 +144,14 @@ export function TeamChatPanel({
   onTestChrome: () => void;
   onRefresh: () => Promise<void> | void;
   onAppendMessage: (msg: any) => void;
+  onUpdateMessage?: (msg: any) => void;
+  onStartCall?: (opts: {
+    targetUserIds: string[];
+    title: string;
+    channelId?: string;
+    isGroup?: boolean;
+    mode: "audio" | "video" | "screen";
+  }) => Promise<void> | void;
   onModeChange?: (mode: "minimized" | "dock" | "expanded") => void;
   initialCreateProject?: { clientId: string; clientName: string } | null;
   onClearInitialCreateProject?: () => void;
@@ -154,6 +171,15 @@ export function TeamChatPanel({
   const [creatingChannel, setCreatingChannel] = useState(false);
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [emojiTab, setEmojiTab] = useState(0);
+  const [callMenuOpen, setCallMenuOpen] = useState(false);
+  const [replyingTo, setReplyingTo] = useState<{
+    messageId: string;
+    senderName: string;
+    text: string;
+    attachmentName: string;
+  } | null>(null);
+  const [editingMsg, setEditingMsg] = useState<{ id: string; text: string } | null>(null);
+  const [highlightedMsgId, setHighlightedMsgId] = useState("");
   const [mentionState, setMentionState] = useState<{
     query: string;
     startIndex: number;
@@ -171,6 +197,8 @@ export function TeamChatPanel({
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const emojiPopoverRef = useRef<HTMLDivElement | null>(null);
+  const callMenuRef = useRef<HTMLDivElement | null>(null);
+  const messageElRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   const activeChannel = useMemo(
     () => channels.find((c) => c.id === activeChannelId) || channels[0] || null,
@@ -385,9 +413,86 @@ export function TeamChatPanel({
     });
   }
 
+  useEffect(() => {
+    setReplyingTo(null);
+    setEditingMsg(null);
+    setMentionState(null);
+    setCallMenuOpen(false);
+  }, [activeChannelId]);
+
+  useEffect(() => {
+    if (!callMenuOpen) return;
+    const onDocDown = (ev: MouseEvent) => {
+      if (callMenuRef.current && !callMenuRef.current.contains(ev.target as Node)) {
+        setCallMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocDown);
+    return () => document.removeEventListener("mousedown", onDocDown);
+  }, [callMenuOpen]);
+
+  function startReply(m: any) {
+    if (!m?.id) return;
+    setEditingMsg(null);
+    setReplyingTo({
+      messageId: m.id,
+      senderName: m.senderName || "Team",
+      text: m.text || "",
+      attachmentName: m.attachments?.[0]?.originalName || "",
+    });
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  }
+
+  function startEdit(m: any) {
+    if (!m?.id) return;
+    setReplyingTo(null);
+    setPendingFiles([]);
+    setEditingMsg({ id: m.id, text: m.text || "" });
+    setDraft(m.text || "");
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        const len = (m.text || "").length;
+        el.setSelectionRange(len, len);
+      }
+    });
+  }
+
+  function scrollToMessage(messageId: string) {
+    const target = messageElRefs.current[messageId];
+    if (!target) return;
+    target.scrollIntoView({ behavior: "smooth", block: "center" });
+    setHighlightedMsgId(messageId);
+    window.setTimeout(() => {
+      setHighlightedMsgId((prev) => (prev === messageId ? "" : prev));
+    }, 1800);
+  }
+
+  function getChannelCallTargets(): { targetUserIds: string[]; title: string; isGroup: boolean } {
+    if (!activeChannel) {
+      return {
+        targetUserIds: teamUsers.filter((u) => String(u.id) !== String(user?.id)).map((u) => String(u.id)),
+        title: "Team Call",
+        isGroup: true,
+      };
+    }
+    const members = Array.isArray(activeChannel.members) ? activeChannel.members : [];
+    let targetIds = members
+      .map((m: any) => String(m.id || m._id || ""))
+      .filter((id: string) => id && id !== String(user?.id));
+    if (targetIds.length === 0) {
+      targetIds = teamUsers.filter((u) => String(u.id) !== String(user?.id)).map((u) => String(u.id));
+    }
+    const isGroup = activeChannel.type !== "dm";
+    const title = isGroup ? `#${activeChannel.slug || activeChannel.name}` : activeChannel.name || "Direct Call";
+    return { targetUserIds: targetIds, title, isGroup };
+  }
+
   function addFiles(list: FileList | File[]) {
     const incoming = Array.from(list || []);
     if (incoming.length === 0) return;
+    setEditingMsg(null);
     setPendingFiles((prev) => [...prev, ...incoming].slice(0, 10));
   }
 
@@ -395,6 +500,27 @@ export function TeamChatPanel({
     e?.preventDefault();
     if (!activeChannel?.id || sending) return;
     const text = draft.trim();
+
+    if (editingMsg) {
+      if (!text) return;
+      setSending(true);
+      setChatError("");
+      try {
+        const res = await api.editChatMessage(editingMsg.id, text);
+        setDraft("");
+        setEditingMsg(null);
+        setEmojiOpen(false);
+        setMentionState(null);
+        if (res?.message) onUpdateMessage?.(res.message);
+        void onRefresh();
+      } catch (err: any) {
+        setChatError(err?.message || "Failed to edit message");
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
+
     if (!text && pendingFiles.length === 0) return;
 
     setSending(true);
@@ -402,12 +528,13 @@ export function TeamChatPanel({
     try {
       let res: any;
       if (pendingFiles.length > 0) {
-        res = await api.uploadChatFiles(activeChannel.id, pendingFiles, text);
+        res = await api.uploadChatFiles(activeChannel.id, pendingFiles, text, "", replyingTo);
       } else {
-        res = await api.sendChannelMessage(activeChannel.id, { text });
+        res = await api.sendChannelMessage(activeChannel.id, { text, replyTo: replyingTo });
       }
       setDraft("");
       setPendingFiles([]);
+      setReplyingTo(null);
       setEmojiOpen(false);
       setMentionState(null);
       if (res?.message) onAppendMessage(res.message);
@@ -771,6 +898,151 @@ export function TeamChatPanel({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            {onStartCall && (
+              <div className="relative flex items-center gap-0.5 mr-0.5" ref={callMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const info = getChannelCallTargets();
+                    void onStartCall({
+                      targetUserIds: info.targetUserIds,
+                      title: info.title,
+                      channelId: activeChannel?.id,
+                      isGroup: info.isGroup,
+                      mode: "audio",
+                    });
+                  }}
+                  className="p-1.5 rounded-md bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300"
+                  title={
+                    activeChannel?.type === "dm"
+                      ? `Voice Call ${activeChannel.name}`
+                      : `Group Voice Call (${activeChannel?.name || "Channel"})`
+                  }
+                >
+                  <Phone className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const info = getChannelCallTargets();
+                    void onStartCall({
+                      targetUserIds: info.targetUserIds,
+                      title: info.title,
+                      channelId: activeChannel?.id,
+                      isGroup: info.isGroup,
+                      mode: "video",
+                    });
+                  }}
+                  className="p-1.5 rounded-md bg-sky-500/20 hover:bg-sky-500/35 text-sky-300"
+                  title="Video Call"
+                >
+                  <Video className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const info = getChannelCallTargets();
+                    void onStartCall({
+                      targetUserIds: info.targetUserIds,
+                      title: info.title,
+                      channelId: activeChannel?.id,
+                      isGroup: info.isGroup,
+                      mode: "screen",
+                    });
+                  }}
+                  className="p-1.5 rounded-md bg-indigo-500/25 hover:bg-indigo-500/40 text-indigo-200"
+                  title="Screen Share Call"
+                >
+                  <MonitorUp className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={() => setCallMenuOpen((v) => !v)}
+                  className="px-1.5 py-1 rounded-md bg-white/10 hover:bg-white/20 text-slate-200 text-[10px] font-semibold inline-flex items-center gap-1"
+                  title="Call or Screen Share with any team member"
+                >
+                  <PhoneCall className="h-3 w-3 text-emerald-300" />
+                  <span className="hidden xl:inline">Call User</span>
+                </button>
+
+                {callMenuOpen && (
+                  <div className="absolute right-0 top-full mt-2 z-40 w-64 rounded-xl bg-white text-slate-800 border border-slate-200 shadow-2xl overflow-hidden">
+                    <div className="px-3 py-2 bg-slate-50 border-b border-slate-100 text-[10px] font-bold uppercase tracking-wider text-slate-500 flex items-center justify-between">
+                      <span>Call / Screen Share Anyone</span>
+                      <button type="button" onClick={() => setCallMenuOpen(false)}>
+                        <X className="h-3.5 w-3.5 text-slate-400" />
+                      </button>
+                    </div>
+                    <div className="max-h-60 overflow-y-auto divide-y divide-slate-100">
+                      {teamUsers
+                        .filter((u) => String(u.id) !== String(user?.id))
+                        .map((u) => (
+                          <div key={u.id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                            <div className="min-w-0">
+                              <div className="font-semibold truncate">{u.name}</div>
+                              <div className="text-[10px] text-slate-400 truncate">
+                                {u.jobTitle || u.role || "Member"}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCallMenuOpen(false);
+                                  void onStartCall({
+                                    targetUserIds: [String(u.id)],
+                                    title: u.name,
+                                    isGroup: false,
+                                    mode: "audio",
+                                  });
+                                }}
+                                className="p-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700"
+                                title={`Voice Call ${u.name}`}
+                              >
+                                <Phone className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCallMenuOpen(false);
+                                  void onStartCall({
+                                    targetUserIds: [String(u.id)],
+                                    title: u.name,
+                                    isGroup: false,
+                                    mode: "video",
+                                  });
+                                }}
+                                className="p-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700"
+                                title={`Video Call ${u.name}`}
+                              >
+                                <Video className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCallMenuOpen(false);
+                                  void onStartCall({
+                                    targetUserIds: [String(u.id)],
+                                    title: u.name,
+                                    isGroup: false,
+                                    mode: "screen",
+                                  });
+                                }}
+                                className="p-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700"
+                                title={`Share Screen with ${u.name}`}
+                              >
+                                <MonitorUp className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             {onToggleSound && (
               <button
                 type="button"
@@ -793,7 +1065,7 @@ export function TeamChatPanel({
                 title="Chrome Desktop Notifications Enabled — Click to send a test popup"
               >
                 <Bell className="h-3 w-3" />
-                <span className="hidden sm:inline">Chrome On (Test)</span>
+                {variant !== "dock" && <span className="hidden sm:inline">Chrome On (Test)</span>}
               </button>
             ) : chromeStatus.state === "insecure" ? (
               <a
@@ -1087,10 +1359,58 @@ export function TeamChatPanel({
             messages.map((m) => {
               const isMine = String(m.senderUserId) === String(user?.id);
               const atts = Array.isArray(m.attachments) ? m.attachments : [];
+              const seenByList = Array.isArray(m.seenBy) ? m.seenBy.map(String) : [];
+              const seenByOtherIds = seenByList.filter((uid: string) => uid && uid !== String(m.senderUserId));
+              const isSeenByOthers = seenByOtherIds.length > 0;
+              const seenNames = seenByOtherIds
+                .map((uid: string) => teamUsers.find((u) => String(u.id) === uid)?.name)
+                .filter(Boolean);
+              const seenTooltip = isSeenByOthers
+                ? seenNames.length > 0
+                  ? `Seen by ${seenNames.join(", ")}`
+                  : "Seen"
+                : "Delivered";
+
               return (
-                <div key={m.id} className={`flex w-full min-w-0 ${isMine ? "justify-end" : "justify-start"}`}>
+                <div
+                  key={m.id}
+                  ref={(el) => {
+                    messageElRefs.current[m.id] = el;
+                  }}
+                  className={`group flex w-full min-w-0 items-end gap-1.5 ${
+                    isMine ? "justify-end" : "justify-start"
+                  }`}
+                >
+                  {/* Quick Message Actions (Reply / Edit) beside bubble */}
                   <div
-                    className={`max-w-[85%] min-w-0 rounded-2xl px-3.5 py-2.5 text-xs shadow-xs space-y-2 ${
+                    className={`flex items-center gap-0.5 shrink-0 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 focus-within:opacity-100 transition-opacity ${
+                      isMine ? "order-first" : "order-last"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => startReply(m)}
+                      className="p-1 rounded-full bg-white border border-slate-200 text-slate-500 hover:text-indigo-600 hover:border-indigo-300 shadow-xs"
+                      title="Reply to this message"
+                    >
+                      <Reply className="h-3 w-3" />
+                    </button>
+                    {isMine && (
+                      <button
+                        type="button"
+                        onClick={() => startEdit(m)}
+                        className="p-1 rounded-full bg-white border border-slate-200 text-slate-500 hover:text-amber-600 hover:border-amber-300 shadow-xs"
+                        title="Edit message"
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div
+                    className={`max-w-[80%] min-w-0 rounded-2xl px-3.5 py-2.5 text-xs shadow-xs space-y-2 transition-all ${
+                      highlightedMsgId === m.id ? "ring-2 ring-emerald-400 ring-offset-2" : ""
+                    } ${
                       isMine
                         ? "bg-indigo-600 text-white rounded-br-sm"
                         : "bg-white text-slate-800 border border-slate-200 rounded-bl-sm"
@@ -1105,6 +1425,26 @@ export function TeamChatPanel({
                           </span>
                         )}
                       </div>
+                    )}
+
+                    {/* Quoted Reply Block (WhatsApp-style) */}
+                    {m.replyTo?.messageId && (
+                      <button
+                        type="button"
+                        onClick={() => scrollToMessage(m.replyTo.messageId)}
+                        className={`w-full text-left px-2.5 py-1.5 rounded-lg border-l-4 text-[11px] block transition-opacity hover:opacity-90 ${
+                          isMine
+                            ? "bg-black/20 border-emerald-400 text-indigo-50"
+                            : "bg-slate-100 border-indigo-500 text-slate-700"
+                        }`}
+                      >
+                        <div className={`font-bold text-[10px] truncate ${isMine ? "text-emerald-300" : "text-indigo-700"}`}>
+                          {m.replyTo.senderName || "Team"}
+                        </div>
+                        <div className="truncate opacity-85">
+                          {m.replyTo.text || (m.replyTo.attachmentName ? `📎 ${m.replyTo.attachmentName}` : "Message")}
+                        </div>
+                      </button>
                     )}
 
                     {/* Media & Document Attachments */}
@@ -1250,8 +1590,22 @@ export function TeamChatPanel({
                       </div>
                     )}
 
-                    <div className={`text-[9px] text-right ${isMine ? "text-indigo-200" : "text-slate-400"}`}>
-                      {formatTime(m.createdAt)}
+                    <div
+                      className={`text-[9px] flex items-center justify-end gap-1 ${
+                        isMine ? "text-indigo-200" : "text-slate-400"
+                      }`}
+                    >
+                      {m.editedAt && <span className="italic opacity-80">edited •</span>}
+                      <span>{formatTime(m.createdAt)}</span>
+                      {isMine && (
+                        <span title={seenTooltip} className="inline-flex items-center">
+                          <CheckCheck
+                            className={`h-3.5 w-3.5 ${
+                              isSeenByOthers ? "text-sky-300" : "text-indigo-200/70"
+                            }`}
+                          />
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1260,6 +1614,48 @@ export function TeamChatPanel({
           )}
           <div ref={messagesEndRef} />
         </div>
+
+        {/* REPLYING-TO OR EDITING BAR */}
+        {(replyingTo || editingMsg) && (
+          <div
+            className={`px-3 py-2 border-t flex items-center justify-between gap-2 text-xs shrink-0 ${
+              editingMsg
+                ? "bg-amber-50 border-amber-200 text-amber-950"
+                : "bg-emerald-50 border-emerald-200 text-emerald-950"
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {editingMsg ? (
+                <Pencil className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+              ) : (
+                <Reply className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+              )}
+              <div className="min-w-0">
+                <div className="font-bold text-[11px] truncate">
+                  {editingMsg ? "Editing your message" : `Replying to ${replyingTo?.senderName}`}
+                </div>
+                <div className="text-[11px] opacity-80 truncate">
+                  {editingMsg
+                    ? editingMsg.text || "Message"
+                    : replyingTo?.text ||
+                      (replyingTo?.attachmentName ? `📎 ${replyingTo.attachmentName}` : "Message")}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (editingMsg) setDraft("");
+                setEditingMsg(null);
+                setReplyingTo(null);
+              }}
+              className="p-1 rounded-full hover:bg-black/10 shrink-0"
+              title="Cancel"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* PENDING FILES PREVIEW BAR */}
         {pendingFiles.length > 0 && (
@@ -1493,7 +1889,9 @@ export function TeamChatPanel({
             className="h-9 px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-40 shrink-0"
           >
             <Send className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">{sending ? "Sending..." : "Send"}</span>
+            <span className="hidden sm:inline">
+              {sending ? (editingMsg ? "Saving..." : "Sending...") : editingMsg ? "Save" : "Send"}
+            </span>
           </button>
         </form>
       </div>

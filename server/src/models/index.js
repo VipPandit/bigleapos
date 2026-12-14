@@ -559,6 +559,16 @@ const ChatAttachmentSchema = new Schema(
   { _id: false }
 );
 
+const ChatReplySchema = new Schema(
+  {
+    messageId: { type: String, default: "" },
+    senderName: { type: String, default: "" },
+    text: { type: String, default: "" },
+    attachmentName: { type: String, default: "" },
+  },
+  { _id: false }
+);
+
 const ChatMessageSchema = new Schema(
   {
     id: { type: String, required: true, unique: true, index: true },
@@ -569,6 +579,9 @@ const ChatMessageSchema = new Schema(
     senderRole: { type: String, default: "user" },
     text: { type: String, default: "" },
     taskId: { type: String, default: "" },
+    replyTo: { type: ChatReplySchema, default: null },
+    editedAt: { type: String, default: "" },
+    seenBy: { type: [String], default: [] },
     attachments: { type: [ChatAttachmentSchema], default: [] },
   },
   { timestamps: true }

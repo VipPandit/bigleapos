@@ -8,11 +8,52 @@ import {
   registerNotificationWorker,
   requestChromeNotifPermission,
   setSoundMuted,
+  startCallRingtone,
+  stopCallRingtone,
   triggerChromeOsNotification,
   unlockNotificationAudio,
 } from "../lib/chromeNotifications";
 
 export type WidgetMode = "minimized" | "dock" | "expanded";
+export type CallMode = "audio" | "video" | "screen";
+
+export interface IncomingCallInfo {
+  callId: string;
+  fromUserId: string;
+  fromUserName: string;
+  channelId: string;
+  channelName: string;
+  mode: CallMode;
+}
+
+export interface ActiveCallSession {
+  callId: string;
+  title: string;
+  channelId: string;
+  isGroup: boolean;
+  mode: CallMode;
+  startedAt: number;
+  connected: boolean;
+  micMuted: boolean;
+  camOff: boolean;
+  screenSharing: boolean;
+  targetUserIds: string[];
+}
+
+export interface RemoteCallPeer {
+  userId: string;
+  userName: string;
+  stream: MediaStream;
+  screenSharing?: boolean;
+  micMuted?: boolean;
+  videoOff?: boolean;
+}
+
+const RTC_CONFIG: RTCConfiguration = {
+  iceServers: [
+    { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] },
+  ],
+};
 
 const SEEN_KEY = "bigleap_seen_notif_ids_v1";
 
@@ -55,6 +96,7 @@ interface ChatContextValue {
   openNotificationTarget: (notif: any) => void;
   refreshBootstrap: () => Promise<void>;
   appendMessage: (msg: any) => void;
+  updateMessage: (msg: any) => void;
   unreadNotifications: any[];
   livePopups: any[];
   dismissPopup: (id: string) => void;
@@ -62,6 +104,27 @@ interface ChatContextValue {
   initialCreateProject: { clientId: string; clientName: string } | null;
   clearInitialCreateProject: () => void;
   onOpenPmTasks?: (clientId?: string) => void;
+  // Audio / Video / Screen-Share Calling
+  incomingCall: IncomingCallInfo | null;
+  activeCall: ActiveCallSession | null;
+  localCallStream: MediaStream | null;
+  localScreenStream: MediaStream | null;
+  remoteCallPeers: RemoteCallPeer[];
+  callNotice: string;
+  clearCallNotice: () => void;
+  startCall: (opts: {
+    targetUserIds: string[];
+    title: string;
+    channelId?: string;
+    isGroup?: boolean;
+    mode: CallMode;
+  }) => Promise<void>;
+  acceptIncomingCall: (modeOverride?: CallMode) => Promise<void>;
+  rejectIncomingCall: () => void;
+  endCall: () => void;
+  toggleCallAudio: () => void;
+  toggleCallVideo: () => Promise<void>;
+  toggleCallScreenShare: () => Promise<void>;
 }
 
 const ChatContext = createContext<ChatContextValue | null>(null);
@@ -92,6 +155,22 @@ export function ChatProvider({
     clientId: string;
     clientName: string;
   } | null>(null);
+
+  const [incomingCall, setIncomingCall] = useState<IncomingCallInfo | null>(null);
+  const [activeCall, setActiveCall] = useState<ActiveCallSession | null>(null);
+  const [localCallStream, setLocalCallStream] = useState<MediaStream | null>(null);
+  const [localScreenStream, setLocalScreenStream] = useState<MediaStream | null>(null);
+  const [remoteCallPeers, setRemoteCallPeers] = useState<RemoteCallPeer[]>([]);
+  const [callNotice, setCallNotice] = useState("");
+
+  const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
+  const remoteStreamsRef = useRef<Map<string, MediaStream>>(new Map());
+  const localCallStreamRef = useRef<MediaStream | null>(null);
+  const localScreenStreamRef = useRef<MediaStream | null>(null);
+  const activeCallRef = useRef<ActiveCallSession | null>(null);
+  const incomingCallRef = useRef<IncomingCallInfo | null>(null);
+  const handleCallSignalRef = useRef<(sig: any) => void>(() => {});
 
   const seenNotifIdsRef = useRef<Set<string>>(loadSeenIds());
   const bootstrappedNotifsRef = useRef(false);
@@ -224,6 +303,641 @@ export function ChatProvider({
       title: testNotif.title,
       body: testNotif.message,
       tag: testNotif.id,
+    });
+  }
+
+  useEffect(() => {
+    activeCallRef.current = activeCall;
+  }, [activeCall]);
+
+  useEffect(() => {
+    incomingCallRef.current = incomingCall;
+  }, [incomingCall]);
+
+  function showTransientCallNotice(msg: string) {
+    setCallNotice(msg);
+    window.setTimeout(() => {
+      setCallNotice((prev) => (prev === msg ? "" : prev));
+    }, 4500);
+  }
+
+  function stopStreamTracks(stream: MediaStream | null) {
+    if (!stream) return;
+    stream.getTracks().forEach((t) => {
+      try {
+        t.stop();
+      } catch {}
+    });
+  }
+
+  function cleanupCallResources() {
+    stopCallRingtone();
+    peersRef.current.forEach((pc) => {
+      try {
+        pc.close();
+      } catch {}
+    });
+    peersRef.current.clear();
+    pendingIceRef.current.clear();
+    remoteStreamsRef.current.clear();
+    stopStreamTracks(localCallStreamRef.current);
+    stopStreamTracks(localScreenStreamRef.current);
+    localCallStreamRef.current = null;
+    localScreenStreamRef.current = null;
+    activeCallRef.current = null;
+    setLocalCallStream(null);
+    setLocalScreenStream(null);
+    setRemoteCallPeers([]);
+    setActiveCall(null);
+  }
+
+  async function acquireMedia(wantAudio: boolean, wantVideo: boolean): Promise<MediaStream> {
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      return new MediaStream();
+    }
+    try {
+      return await navigator.mediaDevices.getUserMedia({ audio: wantAudio, video: wantVideo });
+    } catch {
+      if (wantVideo && wantAudio) {
+        try {
+          return await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        } catch {}
+      }
+      return new MediaStream();
+    }
+  }
+
+  function removePeer(peerId: string) {
+    const pc = peersRef.current.get(peerId);
+    if (pc) {
+      try {
+        pc.close();
+      } catch {}
+      peersRef.current.delete(peerId);
+    }
+    pendingIceRef.current.delete(peerId);
+    remoteStreamsRef.current.delete(peerId);
+    setRemoteCallPeers((prev) => prev.filter((p) => p.userId !== peerId));
+  }
+
+  function ensurePeerConnection(peerId: string, peerName: string, callId: string): RTCPeerConnection {
+    const existing = peersRef.current.get(peerId);
+    if (existing) return existing;
+
+    const pc = new RTCPeerConnection(RTC_CONFIG);
+    const audioTrack = localCallStreamRef.current?.getAudioTracks()[0] || null;
+    const screenTrack = localScreenStreamRef.current?.getVideoTracks()[0] || null;
+    const camTrack = localCallStreamRef.current?.getVideoTracks()[0] || null;
+    const activeVideoTrack = screenTrack || camTrack;
+
+    if (audioTrack && localCallStreamRef.current) {
+      pc.addTrack(audioTrack, localCallStreamRef.current);
+    }
+    if (activeVideoTrack) {
+      const ownerStream =
+        screenTrack && localScreenStreamRef.current
+          ? localScreenStreamRef.current
+          : localCallStreamRef.current || new MediaStream([activeVideoTrack]);
+      pc.addTrack(activeVideoTrack, ownerStream);
+    }
+
+    pc.onicecandidate = (ev) => {
+      if (!ev.candidate || !activeCallRef.current) return;
+      api
+        .sendCallSignal({
+          callId,
+          signalType: "rtc_ice",
+          targetUserIds: [peerId],
+          channelId: activeCallRef.current.channelId,
+          payload: ev.candidate.toJSON(),
+        })
+        .catch(() => {});
+    };
+
+    pc.ontrack = (ev) => {
+      let stream = remoteStreamsRef.current.get(peerId);
+      if (!stream) {
+        stream = ev.streams?.[0] || new MediaStream();
+        remoteStreamsRef.current.set(peerId, stream);
+      }
+      if (!stream.getTracks().some((t) => t.id === ev.track.id)) {
+        stream.addTrack(ev.track);
+      }
+      setActiveCall((prev) => (prev ? { ...prev, connected: true } : prev));
+      setRemoteCallPeers((prev) => {
+        const exists = prev.some((p) => p.userId === peerId);
+        const clonedStream = new MediaStream(stream!.getTracks());
+        if (exists) {
+          return prev.map((p) =>
+            p.userId === peerId ? { ...p, userName: peerName || p.userName, stream: clonedStream } : p
+          );
+        }
+        return [...prev, { userId: peerId, userName: peerName || "Teammate", stream: clonedStream }];
+      });
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === "connected") {
+        setActiveCall((prev) => (prev ? { ...prev, connected: true } : prev));
+      } else if (pc.connectionState === "failed" || pc.connectionState === "closed") {
+        removePeer(peerId);
+      }
+    };
+
+    peersRef.current.set(peerId, pc);
+    return pc;
+  }
+
+  async function flushPendingIce(peerId: string, pc: RTCPeerConnection) {
+    const queued = pendingIceRef.current.get(peerId) || [];
+    pendingIceRef.current.delete(peerId);
+    for (const cand of queued) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(cand));
+      } catch {}
+    }
+  }
+
+  async function createAndSendOffer(peerId: string, peerName: string, callId: string) {
+    const pc = ensurePeerConnection(peerId, peerName, callId);
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await api.sendCallSignal({
+      callId,
+      signalType: "rtc_offer",
+      targetUserIds: [peerId],
+      channelId: activeCallRef.current?.channelId || "",
+      mode: activeCallRef.current?.mode || "audio",
+      payload: {
+        sdp: pc.localDescription,
+        screenSharing: Boolean(localScreenStreamRef.current),
+        micMuted: Boolean(activeCallRef.current?.micMuted),
+      },
+    });
+  }
+
+  async function startCall({
+    targetUserIds,
+    title,
+    channelId = "",
+    isGroup = false,
+    mode: callMode,
+  }: {
+    targetUserIds: string[];
+    title: string;
+    channelId?: string;
+    isGroup?: boolean;
+    mode: CallMode;
+  }) {
+    if (!user?.id) return;
+    unlockNotificationAudio();
+    if (activeCallRef.current) {
+      showTransientCallNotice("Pehle current call end karein.");
+      return;
+    }
+
+    const targets = targetUserIds.map(String).filter((id) => id && id !== String(user.id));
+    if (targets.length === 0 && !channelId) {
+      showTransientCallNotice("Call ke liye koi recipient available nahi hai.");
+      return;
+    }
+
+    let screenStream: MediaStream | null = null;
+    if (callMode === "screen") {
+      try {
+        screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      } catch {
+        showTransientCallNotice("Screen sharing permission cancel hui.");
+        return;
+      }
+    }
+
+    const media = await acquireMedia(true, callMode === "video");
+    const callId = `call-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    localCallStreamRef.current = media;
+    setLocalCallStream(media);
+
+    if (screenStream) {
+      localScreenStreamRef.current = screenStream;
+      setLocalScreenStream(screenStream);
+      const track = screenStream.getVideoTracks()[0];
+      if (track) {
+        track.onended = () => {
+          void toggleCallScreenShare();
+        };
+      }
+    }
+
+    const session: ActiveCallSession = {
+      callId,
+      title: title || "Team Call",
+      channelId,
+      isGroup,
+      mode: callMode,
+      startedAt: Date.now(),
+      connected: false,
+      micMuted: media.getAudioTracks().length === 0,
+      camOff: callMode !== "video" || media.getVideoTracks().length === 0,
+      screenSharing: Boolean(screenStream),
+      targetUserIds: targets,
+    };
+    activeCallRef.current = session;
+    setActiveCall(session);
+
+    try {
+      await api.sendCallSignal({
+        callId,
+        signalType: "call_invite",
+        targetUserIds: targets,
+        channelId,
+        channelName: title,
+        mode: callMode,
+        payload: { isGroup },
+      });
+    } catch (err: any) {
+      cleanupCallResources();
+      showTransientCallNotice(err?.message || "Call start nahi ho saki.");
+    }
+  }
+
+  async function acceptIncomingCall(modeOverride?: CallMode) {
+    const inc = incomingCallRef.current;
+    if (!inc || !user?.id) return;
+    unlockNotificationAudio();
+    stopCallRingtone();
+    setIncomingCall(null);
+
+    const chosenMode: CallMode = modeOverride || inc.mode || "audio";
+    const wantVideo = chosenMode === "video";
+    let screenStream: MediaStream | null = null;
+    if (chosenMode === "screen") {
+      try {
+        screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      } catch {}
+    }
+
+    const media = await acquireMedia(true, wantVideo);
+    localCallStreamRef.current = media;
+    setLocalCallStream(media);
+    if (screenStream) {
+      localScreenStreamRef.current = screenStream;
+      setLocalScreenStream(screenStream);
+    }
+
+    const isGroup = Boolean(inc.channelId && !inc.channelId.startsWith("dm-"));
+    const session: ActiveCallSession = {
+      callId: inc.callId,
+      title: inc.channelName || inc.fromUserName || "Team Call",
+      channelId: inc.channelId,
+      isGroup,
+      mode: chosenMode,
+      startedAt: Date.now(),
+      connected: false,
+      micMuted: media.getAudioTracks().length === 0,
+      camOff: !wantVideo || media.getVideoTracks().length === 0,
+      screenSharing: Boolean(screenStream),
+      targetUserIds: [inc.fromUserId],
+    };
+    activeCallRef.current = session;
+    setActiveCall(session);
+
+    await api
+      .sendCallSignal({
+        callId: inc.callId,
+        signalType: "call_accept",
+        targetUserIds: isGroup ? [] : [inc.fromUserId],
+        channelId: isGroup ? inc.channelId : "",
+        mode: chosenMode,
+      })
+      .catch(() => {});
+  }
+
+  function rejectIncomingCall() {
+    const inc = incomingCallRef.current;
+    stopCallRingtone();
+    setIncomingCall(null);
+    if (!inc) return;
+    api
+      .sendCallSignal({
+        callId: inc.callId,
+        signalType: "call_reject",
+        targetUserIds: [inc.fromUserId],
+        channelId: inc.channelId,
+      })
+      .catch(() => {});
+  }
+
+  function endCall() {
+    const current = activeCallRef.current;
+    if (current) {
+      const peerIds = Array.from(peersRef.current.keys());
+      const targets = Array.from(new Set([...peerIds, ...current.targetUserIds]));
+      api
+        .sendCallSignal({
+          callId: current.callId,
+          signalType: "call_end",
+          targetUserIds: current.isGroup ? [] : targets,
+          channelId: current.isGroup ? current.channelId : "",
+        })
+        .catch(() => {});
+    }
+    cleanupCallResources();
+  }
+
+  function toggleCallAudio() {
+    const stream = localCallStreamRef.current;
+    const current = activeCallRef.current;
+    if (!current) return;
+    const nextMuted = !current.micMuted;
+    stream?.getAudioTracks().forEach((t) => {
+      t.enabled = !nextMuted;
+    });
+    const next = { ...current, micMuted: nextMuted };
+    activeCallRef.current = next;
+    setActiveCall(next);
+  }
+
+  async function toggleCallVideo() {
+    const current = activeCallRef.current;
+    if (!current) return;
+    const stream = localCallStreamRef.current || new MediaStream();
+    let videoTrack = stream.getVideoTracks()[0] || null;
+
+    if (!videoTrack && current.camOff) {
+      const cam = await acquireMedia(false, true);
+      const newTrack = cam.getVideoTracks()[0];
+      if (!newTrack) {
+        showTransientCallNotice("Camera access nahi mila.");
+        return;
+      }
+      stream.addTrack(newTrack);
+      localCallStreamRef.current = stream;
+      setLocalCallStream(new MediaStream(stream.getTracks()));
+      videoTrack = newTrack;
+
+      for (const [peerId, pc] of peersRef.current.entries()) {
+        const sender = pc.getSenders().find((s) => s.track?.kind === "video");
+        if (sender && !current.screenSharing) {
+          await sender.replaceTrack(videoTrack);
+        } else if (!sender) {
+          pc.addTrack(videoTrack, stream);
+          await createAndSendOffer(peerId, "", current.callId);
+        }
+      }
+      const next = { ...current, camOff: false, mode: current.screenSharing ? current.mode : ("video" as CallMode) };
+      activeCallRef.current = next;
+      setActiveCall(next);
+      return;
+    }
+
+    const nextCamOff = !current.camOff;
+    if (videoTrack) videoTrack.enabled = !nextCamOff;
+    const next = { ...current, camOff: nextCamOff };
+    activeCallRef.current = next;
+    setActiveCall(next);
+  }
+
+  async function toggleCallScreenShare() {
+    const current = activeCallRef.current;
+    if (!current) return;
+
+    if (current.screenSharing) {
+      stopStreamTracks(localScreenStreamRef.current);
+      localScreenStreamRef.current = null;
+      setLocalScreenStream(null);
+
+      const camTrack = !current.camOff ? localCallStreamRef.current?.getVideoTracks()[0] || null : null;
+      for (const pc of peersRef.current.values()) {
+        const sender = pc.getSenders().find((s) => s.track?.kind === "video");
+        if (sender) {
+          await sender.replaceTrack(camTrack).catch(() => {});
+        }
+      }
+      const next = { ...current, screenSharing: false };
+      activeCallRef.current = next;
+      setActiveCall(next);
+
+      const peerIds = Array.from(peersRef.current.keys());
+      if (peerIds.length > 0) {
+        api
+          .sendCallSignal({
+            callId: current.callId,
+            signalType: "call_participant_update",
+            targetUserIds: peerIds,
+            payload: { screenSharing: false },
+          })
+          .catch(() => {});
+      }
+      return;
+    }
+
+    try {
+      const displayStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      const screenTrack = displayStream.getVideoTracks()[0];
+      if (!screenTrack) return;
+
+      screenTrack.onended = () => {
+        if (activeCallRef.current?.screenSharing) {
+          void toggleCallScreenShare();
+        }
+      };
+
+      localScreenStreamRef.current = displayStream;
+      setLocalScreenStream(displayStream);
+
+      for (const [peerId, pc] of peersRef.current.entries()) {
+        const sender = pc.getSenders().find((s) => s.track?.kind === "video");
+        if (sender) {
+          await sender.replaceTrack(screenTrack);
+        } else {
+          pc.addTrack(screenTrack, displayStream);
+          await createAndSendOffer(peerId, "", current.callId);
+        }
+      }
+
+      const next = { ...current, screenSharing: true };
+      activeCallRef.current = next;
+      setActiveCall(next);
+
+      const peerIds = Array.from(peersRef.current.keys());
+      if (peerIds.length > 0) {
+        api
+          .sendCallSignal({
+            callId: current.callId,
+            signalType: "call_participant_update",
+            targetUserIds: peerIds,
+            payload: { screenSharing: true },
+          })
+          .catch(() => {});
+      }
+    } catch {
+      showTransientCallNotice("Screen share cancel ya block ho gaya.");
+    }
+  }
+
+  handleCallSignalRef.current = async (sig: any) => {
+    if (!sig?.callId || !sig?.signalType || !user?.id) return;
+    if (String(sig.fromUserId) === String(user.id)) return;
+
+    const currentCall = activeCallRef.current;
+
+    if (sig.signalType === "call_invite") {
+      if (currentCall || incomingCallRef.current) {
+        api
+          .sendCallSignal({
+            callId: sig.callId,
+            signalType: "call_reject",
+            targetUserIds: [sig.fromUserId],
+            payload: { reason: "busy" },
+          })
+          .catch(() => {});
+        return;
+      }
+      const inc: IncomingCallInfo = {
+        callId: sig.callId,
+        fromUserId: String(sig.fromUserId),
+        fromUserName: sig.fromUserName || "Teammate",
+        channelId: sig.channelId || "",
+        channelName: sig.channelName || sig.fromUserName || "Team Call",
+        mode: (sig.mode as CallMode) || "audio",
+      };
+      setIncomingCall(inc);
+      startCallRingtone();
+      triggerChromeOsNotification({
+        title: `Incoming ${inc.mode === "video" ? "Video" : inc.mode === "screen" ? "Screen Share" : "Voice"} Call`,
+        body: `${inc.fromUserName} is calling${inc.channelName ? ` (${inc.channelName})` : ""}`,
+        tag: `call-${inc.callId}`,
+      });
+      return;
+    }
+
+    if (sig.signalType === "call_reject") {
+      if (currentCall && currentCall.callId === sig.callId && !currentCall.isGroup && !currentCall.connected) {
+        cleanupCallResources();
+        showTransientCallNotice(
+          sig.payload?.reason === "busy"
+            ? `${sig.fromUserName} abhi kisi aur call par busy hain.`
+            : `${sig.fromUserName} ne call decline kar di.`
+        );
+      }
+      return;
+    }
+
+    if (sig.signalType === "call_end") {
+      if (incomingCallRef.current?.callId === sig.callId) {
+        stopCallRingtone();
+        setIncomingCall(null);
+      }
+      if (currentCall && currentCall.callId === sig.callId) {
+        removePeer(String(sig.fromUserId));
+        if (!currentCall.isGroup || peersRef.current.size === 0) {
+          cleanupCallResources();
+          showTransientCallNotice(`${sig.fromUserName || "Call"} ended.`);
+        }
+      }
+      return;
+    }
+
+    if (!currentCall || currentCall.callId !== sig.callId) return;
+
+    if (sig.signalType === "call_accept") {
+      await createAndSendOffer(String(sig.fromUserId), sig.fromUserName || "Teammate", sig.callId);
+      setActiveCall((prev) =>
+        prev
+          ? {
+              ...prev,
+              connected: true,
+              targetUserIds: Array.from(new Set([...prev.targetUserIds, String(sig.fromUserId)])),
+            }
+          : prev
+      );
+      return;
+    }
+
+    if (sig.signalType === "rtc_offer" && sig.payload?.sdp) {
+      const peerId = String(sig.fromUserId);
+      const pc = ensurePeerConnection(peerId, sig.fromUserName || "Teammate", sig.callId);
+      await pc.setRemoteDescription(new RTCSessionDescription(sig.payload.sdp));
+      await flushPendingIce(peerId, pc);
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      await api.sendCallSignal({
+        callId: sig.callId,
+        signalType: "rtc_answer",
+        targetUserIds: [peerId],
+        channelId: currentCall.channelId,
+        payload: { sdp: pc.localDescription },
+      });
+      if (sig.payload?.screenSharing !== undefined) {
+        setRemoteCallPeers((prev) =>
+          prev.map((p) => (p.userId === peerId ? { ...p, screenSharing: Boolean(sig.payload.screenSharing) } : p))
+        );
+      }
+      setActiveCall((prev) => (prev ? { ...prev, connected: true } : prev));
+      return;
+    }
+
+    if (sig.signalType === "rtc_answer" && sig.payload?.sdp) {
+      const peerId = String(sig.fromUserId);
+      const pc = peersRef.current.get(peerId);
+      if (pc) {
+        await pc.setRemoteDescription(new RTCSessionDescription(sig.payload.sdp));
+        await flushPendingIce(peerId, pc);
+      }
+      return;
+    }
+
+    if (sig.signalType === "rtc_ice" && sig.payload) {
+      const peerId = String(sig.fromUserId);
+      const pc = peersRef.current.get(peerId);
+      if (pc && pc.remoteDescription) {
+        try {
+          await pc.addIceCandidate(new RTCIceCandidate(sig.payload));
+        } catch {}
+      } else {
+        const list = pendingIceRef.current.get(peerId) || [];
+        list.push(sig.payload);
+        pendingIceRef.current.set(peerId, list);
+      }
+      return;
+    }
+
+    if (sig.signalType === "call_participant_update") {
+      const peerId = String(sig.fromUserId);
+      setRemoteCallPeers((prev) =>
+        prev.map((p) =>
+          p.userId === peerId
+            ? { ...p, screenSharing: Boolean(sig.payload?.screenSharing) }
+            : p
+        )
+      );
+    }
+  };
+
+  useEffect(() => {
+    const onBeforeUnload = () => {
+      if (activeCallRef.current) {
+        endCall();
+      }
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => {
+      window.removeEventListener("beforeunload", onBeforeUnload);
+      cleanupCallResources();
+    };
+  }, []);
+
+  function updateMessage(msg: any) {
+    if (!msg?.id) return;
+    const cid = msg.channelId || activeChannelRef.current;
+    if (!cid) return;
+    setMessagesByChannel((prev) => {
+      const existing = prev[cid] || [];
+      if (!existing.some((m) => m.id === msg.id)) return prev;
+      return {
+        ...prev,
+        [cid]: existing.map((m) => (m.id === msg.id ? { ...m, ...msg } : m)),
+      };
     });
   }
 
@@ -383,6 +1097,9 @@ export function ChatProvider({
           if (payload.channelId === activeChannelRef.current && chatVisibleRef.current) {
             appendMessage(msg);
             api.markNotificationsRead({ channelId: payload.channelId }).catch(() => { });
+            if (String(msg.senderUserId) !== String(user.id)) {
+              api.markChannelSeen(payload.channelId).catch(() => {});
+            }
           }
           setChannels((prev) => {
             const hasChannel = prev.some((c) => c.id === payload.channelId);
@@ -404,6 +1121,40 @@ export function ChatProvider({
             });
           });
         } catch { }
+      });
+      es.addEventListener("chat_message_updated", (ev: MessageEvent) => {
+        try {
+          const payload = JSON.parse(ev.data);
+          if (payload?.message) {
+            updateMessage(payload.message);
+          }
+        } catch {}
+      });
+      es.addEventListener("chat_seen", (ev: MessageEvent) => {
+        try {
+          const payload = JSON.parse(ev.data);
+          const cid = payload?.channelId;
+          const viewerId = String(payload?.viewerUserId || "");
+          if (!cid || !viewerId) return;
+          setMessagesByChannel((prev) => {
+            const list = prev[cid];
+            if (!list) return prev;
+            return {
+              ...prev,
+              [cid]: list.map((m) => {
+                const seen = Array.isArray(m.seenBy) ? m.seenBy.map(String) : [];
+                if (seen.includes(viewerId)) return m;
+                return { ...m, seenBy: [...seen, viewerId] };
+              }),
+            };
+          });
+        } catch {}
+      });
+      es.addEventListener("call_signal", (ev: MessageEvent) => {
+        try {
+          const sig = JSON.parse(ev.data);
+          handleCallSignalRef.current(sig);
+        } catch {}
       });
       es.addEventListener("channel_created", () => {
         refreshBootstrap();
@@ -521,6 +1272,7 @@ export function ChatProvider({
         openNotificationTarget,
         refreshBootstrap,
         appendMessage,
+        updateMessage,
         unreadNotifications,
         livePopups,
         dismissPopup: (id: string) => setLivePopups((prev) => prev.filter((x) => x.id !== id)),
@@ -528,6 +1280,20 @@ export function ChatProvider({
         initialCreateProject,
         clearInitialCreateProject: () => setInitialCreateProject(null),
         onOpenPmTasks,
+        incomingCall,
+        activeCall,
+        localCallStream,
+        localScreenStream,
+        remoteCallPeers,
+        callNotice,
+        clearCallNotice: () => setCallNotice(""),
+        startCall,
+        acceptIncomingCall,
+        rejectIncomingCall,
+        endCall,
+        toggleCallAudio,
+        toggleCallVideo,
+        toggleCallScreenShare,
       }}
     >
       {children}

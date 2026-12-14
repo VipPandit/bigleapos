@@ -54,6 +54,18 @@ function detectAttachmentKind(mime = "", originalName = "") {
 export const chatRouter = Router();
 export const userNotificationsRouter = Router();
 
+function sanitizeReplyTo(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const messageId = String(raw.messageId || raw.id || "").trim();
+  if (!messageId) return null;
+  return {
+    messageId,
+    senderName: String(raw.senderName || "Team").trim().slice(0, 80),
+    text: String(raw.text || "").trim().slice(0, 220),
+    attachmentName: String(raw.attachmentName || "").trim().slice(0, 120),
+  };
+}
+
 function formatMessage(m) {
   return {
     id: m.id,
@@ -64,9 +76,33 @@ function formatMessage(m) {
     senderRole: m.senderRole || "user",
     text: m.text || "",
     taskId: m.taskId || "",
+    replyTo: m.replyTo?.messageId ? m.replyTo : null,
+    editedAt: m.editedAt || "",
+    seenBy: Array.isArray(m.seenBy) ? m.seenBy.map(String) : [],
     attachments: Array.isArray(m.attachments) ? m.attachments : [],
     createdAt: m.createdAt || new Date().toISOString(),
   };
+}
+
+async function markChannelMessagesSeen(channelDoc, viewerUser) {
+  if (!channelDoc?.id || !viewerUser?.id) return false;
+  const viewerId = String(viewerUser.id);
+  const res = await ChatMessage.updateMany(
+    { channelId: channelDoc.id, seenBy: { $ne: viewerId } },
+    { $addToSet: { seenBy: viewerId } }
+  );
+  if (res?.modifiedCount > 0) {
+    const members = await getChannelMemberUsers(channelDoc);
+    const memberIds = members.map((u) => String(u._id));
+    pushToUsers(memberIds, "chat_seen", {
+      channelId: channelDoc.id,
+      viewerUserId: viewerId,
+      viewerName: viewerUser.name || "Team",
+      seenAt: new Date().toISOString(),
+    });
+    return true;
+  }
+  return false;
 }
 
 async function formatChannelForUser(
@@ -351,6 +387,12 @@ chatRouter.post("/dm", async (req, res, next) => {
         { $set: { isRead: true, readAt: new Date().toISOString() } }
       ).catch(() => {}),
     ]);
+    await markChannelMessagesSeen(channelDoc, req.user).catch(() => {});
+    const viewerId = String(req.user.id);
+    messagesRaw.forEach((m) => {
+      if (!Array.isArray(m.seenBy)) m.seenBy = [viewerId];
+      else if (!m.seenBy.includes(viewerId)) m.seenBy.push(viewerId);
+    });
     messagesRaw.reverse();
 
     const formatted = await formatChannelForUser(channelDoc, req.user.id, new Map(), [req.user, targetUser]);
@@ -403,6 +445,12 @@ chatRouter.get("/channels/:id/messages", async (req, res, next) => {
         { $set: { isRead: true, readAt: new Date().toISOString() } }
       ).catch(() => {}),
     ]);
+    await markChannelMessagesSeen(ch, req.user).catch(() => {});
+    const viewerId = String(req.user.id);
+    messagesRaw.forEach((m) => {
+      if (!Array.isArray(m.seenBy)) m.seenBy = [viewerId];
+      else if (!m.seenBy.includes(viewerId)) m.seenBy.push(viewerId);
+    });
     messagesRaw.reverse();
 
     res.json({
@@ -415,9 +463,17 @@ chatRouter.get("/channels/:id/messages", async (req, res, next) => {
   }
 });
 
-async function publishChannelMessage({ channel, actorUser, text = "", taskId = "", attachments = [] }) {
+async function publishChannelMessage({
+  channel,
+  actorUser,
+  text = "",
+  taskId = "",
+  replyTo = null,
+  attachments = [],
+}) {
   const nowIso = new Date().toISOString();
   const cleanText = String(text || "").trim();
+  const cleanReply = sanitizeReplyTo(replyTo);
   const summary =
     cleanText ||
     (attachments.length === 1
@@ -433,6 +489,8 @@ async function publishChannelMessage({ channel, actorUser, text = "", taskId = "
     senderRole: actorUser.role,
     text: cleanText,
     taskId: String(taskId || ""),
+    replyTo: cleanReply,
+    seenBy: [String(actorUser.id)],
     attachments,
   });
 
@@ -548,9 +606,125 @@ chatRouter.post("/channels/:id/messages", async (req, res, next) => {
       actorUser: req.user,
       text,
       taskId: String(req.body?.taskId || ""),
+      replyTo: req.body?.replyTo || null,
       attachments,
     });
     res.status(201).json({ ok: true, message: formattedMsg });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Explicitly mark all messages in a channel as seen by current user (live WhatsApp blue ticks)
+chatRouter.post("/channels/:id/seen", async (req, res, next) => {
+  try {
+    if (req.params.id === "ch-general") {
+      await ensureDefaultGeneralChannel();
+    }
+    const ch = await ChatChannel.findOne({ id: req.params.id }).lean();
+    if (!ch) return res.status(404).json({ error: "Channel not found" });
+    if (!(await canUserAccessChannel(req.user, ch))) {
+      return res.status(403).json({ error: "Access denied for this channel" });
+    }
+    await Promise.all([
+      markChannelMessagesSeen(ch, req.user),
+      UserNotification.updateMany(
+        { recipientUserId: String(req.user.id), channelId: ch.id, isRead: false },
+        { $set: { isRead: true, readAt: new Date().toISOString() } }
+      ).catch(() => {}),
+    ]);
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Edit a previously sent message (sender only)
+chatRouter.patch("/messages/:id", async (req, res, next) => {
+  try {
+    const msg = await ChatMessage.findOne({ id: req.params.id });
+    if (!msg) return res.status(404).json({ error: "Message not found" });
+    if (String(msg.senderUserId) !== String(req.user.id)) {
+      return res.status(403).json({ error: "Only the sender can edit this message" });
+    }
+    const ch = await ChatChannel.findOne({ id: msg.channelId });
+    if (!ch || !(await canUserAccessChannel(req.user, ch))) {
+      return res.status(403).json({ error: "Access denied" });
+    }
+
+    const cleanText = String(req.body?.text || "").trim();
+    const hasAttachments = Array.isArray(msg.attachments) && msg.attachments.length > 0;
+    if (!cleanText && !hasAttachments) {
+      return res.status(400).json({ error: "Message text cannot be empty" });
+    }
+
+    msg.text = cleanText;
+    msg.editedAt = new Date().toISOString();
+    await msg.save();
+
+    const formattedMsg = formatMessage(msg);
+    const recipients = await getChannelMemberUsers(ch);
+    const recipientIds = recipients.map((u) => String(u._id));
+
+    pushToUsers(recipientIds, "chat_message_updated", {
+      channelId: ch.id,
+      message: formattedMsg,
+    });
+
+    res.json({ ok: true, message: formattedMsg });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Real-time Audio / Video / Screen-Sharing Call Signaling (1-on-1 & Group Calls)
+chatRouter.post("/call/signal", async (req, res, next) => {
+  try {
+    const {
+      callId = "",
+      signalType = "",
+      targetUserIds = [],
+      channelId = "",
+      channelName = "",
+      mode = "audio",
+      payload = null,
+    } = req.body || {};
+
+    if (!callId || !signalType) {
+      return res.status(400).json({ error: "callId and signalType are required" });
+    }
+
+    let resolvedTargets = Array.isArray(targetUserIds)
+      ? targetUserIds.map(String).filter((id) => id && id !== String(req.user.id))
+      : [];
+
+    if (resolvedTargets.length === 0 && channelId) {
+      if (channelId === "ch-general") await ensureDefaultGeneralChannel();
+      const ch = await ChatChannel.findOne({ id: String(channelId) }).lean();
+      if (ch && (await canUserAccessChannel(req.user, ch))) {
+        const members = await getChannelMemberUsers(ch);
+        resolvedTargets = members
+          .map((u) => String(u._id))
+          .filter((id) => id !== String(req.user.id));
+      }
+    }
+
+    if (resolvedTargets.length > 0) {
+      pushToUsers(resolvedTargets, "call_signal", {
+        callId: String(callId),
+        signalType: String(signalType),
+        fromUserId: String(req.user.id),
+        fromUserName: req.user.name || "Team Member",
+        fromUserRole: req.user.role || "user",
+        channelId: String(channelId || ""),
+        channelName: String(channelName || ""),
+        mode: String(mode || "audio"),
+        payload,
+        sentAt: new Date().toISOString(),
+      });
+    }
+
+    res.json({ ok: true, deliveredTo: resolvedTargets.length });
   } catch (err) {
     next(err);
   }
@@ -595,11 +769,19 @@ chatRouter.post("/channels/:id/upload", uploadChatFiles.array("files", 10), asyn
       sizeBytes: Number(f.size) || 0,
     }));
 
+    let parsedReply = null;
+    if (req.body?.replyTo) {
+      try {
+        parsedReply = typeof req.body.replyTo === "string" ? JSON.parse(req.body.replyTo) : req.body.replyTo;
+      } catch {}
+    }
+
     const formattedMsg = await publishChannelMessage({
       channel: ch,
       actorUser: req.user,
       text,
       taskId: String(req.body?.taskId || ""),
+      replyTo: parsedReply,
       attachments,
     });
 

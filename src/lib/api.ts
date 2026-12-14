@@ -622,18 +622,39 @@ export const api = {
     apiFetch<{ ok: boolean; channel?: any; messages: any[] }>(
       `/api/chat/channels/${channelId}/messages${messagesOnly ? "?messagesOnly=1" : ""}`
     ),
-  sendChannelMessage: (channelId: string, body: { text: string; taskId?: string }) =>
+  sendChannelMessage: (channelId: string, body: { text: string; taskId?: string; replyTo?: any }) =>
     apiFetch<{ ok: boolean; message: any }>(`/api/chat/channels/${channelId}/messages`, {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  uploadChatFiles: async (channelId: string, files: File[], text = "", taskId = "") => {
+  editChatMessage: (messageId: string, text: string) =>
+    apiFetch<{ ok: boolean; message: any }>(`/api/chat/messages/${messageId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ text }),
+    }),
+  markChannelSeen: (channelId: string) =>
+    apiFetch<{ ok: boolean }>(`/api/chat/channels/${channelId}/seen`, { method: "POST" }),
+  sendCallSignal: (body: {
+    callId: string;
+    signalType: string;
+    targetUserIds?: string[];
+    channelId?: string;
+    channelName?: string;
+    mode?: string;
+    payload?: any;
+  }) =>
+    apiFetch<{ ok: boolean; deliveredTo: number }>("/api/chat/call/signal", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  uploadChatFiles: async (channelId: string, files: File[], text = "", taskId = "", replyTo?: any) => {
     const fd = new FormData();
     for (const f of files) {
       fd.append("files", f);
     }
     if (text.trim()) fd.append("text", text.trim());
     if (taskId) fd.append("taskId", taskId);
+    if (replyTo) fd.append("replyTo", JSON.stringify(replyTo));
     const token = getAuthToken();
     const res = await fetch(apiUrl(`/api/chat/channels/${channelId}/upload`), {
       method: "POST",
