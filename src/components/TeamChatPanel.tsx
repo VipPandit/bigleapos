@@ -11,6 +11,7 @@ import {
   Download,
   FileText,
   Film,
+  Forward,
   Hash,
   Maximize2,
   Minimize2,
@@ -23,6 +24,7 @@ import {
   PhoneCall,
   Plus,
   Reply,
+  Search,
   Send,
   Smile,
   Sparkles,
@@ -183,6 +185,11 @@ export function TeamChatPanel({
   const [editingMsg, setEditingMsg] = useState<{ id: string; text: string } | null>(null);
   const [highlightedMsgId, setHighlightedMsgId] = useState("");
   const [reactPickerMsgId, setReactPickerMsgId] = useState("");
+  const [forwardingMsg, setForwardingMsg] = useState<any | null>(null);
+  const [forwardSearch, setForwardSearch] = useState("");
+  const [forwardChannelIds, setForwardChannelIds] = useState<string[]>([]);
+  const [forwardUserIds, setForwardUserIds] = useState<string[]>([]);
+  const [forwardingBusy, setForwardingBusy] = useState(false);
   const [mentionState, setMentionState] = useState<{
     query: string;
     startIndex: number;
@@ -422,7 +429,43 @@ export function TeamChatPanel({
     setMentionState(null);
     setCallMenuOpen(false);
     setReactPickerMsgId("");
+    setForwardingMsg(null);
   }, [activeChannelId]);
+
+  function openForwardModal(m: any) {
+    if (!m?.id) return;
+    setReactPickerMsgId("");
+    setForwardingMsg(m);
+    setForwardSearch("");
+    setForwardChannelIds([]);
+    setForwardUserIds([]);
+  }
+
+  async function handleSubmitForward(e: React.FormEvent) {
+    e.preventDefault();
+    if (!forwardingMsg?.id || forwardingBusy) return;
+    if (forwardChannelIds.length === 0 && forwardUserIds.length === 0) return;
+
+    setForwardingBusy(true);
+    setChatError("");
+    try {
+      const res = await api.forwardChatMessage(forwardingMsg.id, {
+        targetChannelIds: forwardChannelIds,
+        targetUserIds: forwardUserIds,
+      });
+      setForwardingMsg(null);
+      setForwardChannelIds([]);
+      setForwardUserIds([]);
+      await onRefresh();
+      if (Array.isArray(res?.targetChannelIds) && res.targetChannelIds.length === 1) {
+        onSelectChannel(res.targetChannelIds[0]);
+      }
+    } catch (err: any) {
+      setChatError(err?.message || "Could not forward message");
+    } finally {
+      setForwardingBusy(false);
+    }
+  }
 
   useEffect(() => {
     if (!reactPickerMsgId) return;
@@ -1494,6 +1537,14 @@ export function TeamChatPanel({
                     >
                       <Reply className="h-3 w-3" />
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => openForwardModal(m)}
+                      className="p-1 rounded-full bg-white border border-slate-200 text-slate-500 hover:text-emerald-600 hover:border-emerald-300 shadow-xs"
+                      title="Forward message or file"
+                    >
+                      <Forward className="h-3 w-3" />
+                    </button>
                     {isMine && (
                       <button
                         type="button"
@@ -1544,6 +1595,13 @@ export function TeamChatPanel({
                         : "bg-white text-slate-800 border border-slate-200 rounded-bl-sm"
                     }`}
                   >
+                    {m.forwardedFrom?.senderName && (
+                      <div className="text-[10px] italic text-slate-500 flex items-center gap-1">
+                        <Forward className="h-3 w-3 shrink-0" />
+                        <span>Forwarded</span>
+                      </div>
+                    )}
+
                     {!isMine && (
                       <div className="text-[10px] font-bold text-emerald-700 flex items-center gap-1.5">
                         <span>{m.senderName}</span>
@@ -2076,6 +2134,202 @@ export function TeamChatPanel({
           </button>
         </form>
       </div>
+
+      {/* WhatsApp-Style Forward Message / File Modal */}
+      {forwardingMsg && (
+        <div className="absolute inset-0 z-40 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSubmitForward}
+            className="w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[85vh]"
+          >
+            <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2 text-xs font-bold">
+                <Forward className="h-4 w-4 text-emerald-400" />
+                <span>Forward Message / File</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setForwardingMsg(null)}
+                className="text-slate-400 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Content Preview */}
+            <div className="px-4 py-2.5 bg-emerald-50/70 border-b border-emerald-100 text-[11px] text-slate-700 shrink-0">
+              <div className="font-bold text-emerald-800 truncate">
+                From: {forwardingMsg.senderName || "Team"}
+              </div>
+              {forwardingMsg.text && (
+                <div className="line-clamp-2 mt-0.5 text-slate-800">{forwardingMsg.text}</div>
+              )}
+              {Array.isArray(forwardingMsg.attachments) && forwardingMsg.attachments.length > 0 && (
+                <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-emerald-200 text-emerald-800 font-semibold">
+                  <Paperclip className="h-3 w-3" />
+                  <span>
+                    {forwardingMsg.attachments.length === 1
+                      ? forwardingMsg.attachments[0].originalName
+                      : `${forwardingMsg.attachments.length} files attached`}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {/* Search Input */}
+            <div className="px-3 py-2 border-b border-slate-200 shrink-0">
+              <div className="relative">
+                <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  value={forwardSearch}
+                  onChange={(e) => setForwardSearch(e.target.value)}
+                  placeholder="Search channel, project, or teammate..."
+                  className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:border-emerald-400"
+                />
+              </div>
+            </div>
+
+            {/* Channels & Team Users Checklist */}
+            <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3 text-xs">
+              {(() => {
+                const q = forwardSearch.trim().toLowerCase();
+                const nonDmChannels = sortedChannels.filter(
+                  (c) =>
+                    c.type !== "dm" &&
+                    (!q || `${c.name} ${c.slug} ${c.clientName || ""}`.toLowerCase().includes(q))
+                );
+                const forwardUsers = sortedDmUsers
+                  .map((item) => item.userObj)
+                  .filter(
+                    (u) => !q || `${u.name} ${u.jobTitle || ""} ${u.role || ""}`.toLowerCase().includes(q)
+                  );
+                return (
+                  <>
+                    {nonDmChannels.length > 0 && (
+                      <div>
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                          Channels & Projects
+                        </div>
+                        <div className="space-y-1">
+                          {nonDmChannels.map((c) => {
+                            const checked = forwardChannelIds.includes(c.id);
+                            return (
+                              <label
+                                key={c.id}
+                                className={`flex items-center justify-between px-2.5 py-2 rounded-lg border cursor-pointer transition-colors ${
+                                  checked
+                                    ? "bg-emerald-50 border-emerald-400 text-emerald-950 font-semibold"
+                                    : "bg-white border-slate-200 hover:bg-slate-50 text-slate-700"
+                                }`}
+                              >
+                                <span className="inline-flex items-center gap-2 truncate">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() =>
+                                      setForwardChannelIds((prev) =>
+                                        checked ? prev.filter((id) => id !== c.id) : [...prev, c.id]
+                                      )
+                                    }
+                                  />
+                                  <Hash className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
+                                  <span className="truncate">{c.slug || c.name}</span>
+                                </span>
+                                {c.clientName && (
+                                  <span className="text-[10px] text-slate-400 truncate max-w-[120px]">
+                                    {c.clientName}
+                                  </span>
+                                )}
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {forwardUsers.length > 0 && (
+                      <div>
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                          Direct Team Members
+                        </div>
+                        <div className="space-y-1">
+                          {forwardUsers.map((u) => {
+                            const uid = String(u.id);
+                            const checked = forwardUserIds.includes(uid);
+                            return (
+                              <label
+                                key={uid}
+                                className={`flex items-center justify-between px-2.5 py-2 rounded-lg border cursor-pointer transition-colors ${
+                                  checked
+                                    ? "bg-emerald-50 border-emerald-400 text-emerald-950 font-semibold"
+                                    : "bg-white border-slate-200 hover:bg-slate-50 text-slate-700"
+                                }`}
+                              >
+                                <span className="inline-flex items-center gap-2 truncate">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() =>
+                                      setForwardUserIds((prev) =>
+                                        checked ? prev.filter((id) => id !== uid) : [...prev, uid]
+                                      )
+                                    }
+                                  />
+                                  <span className="h-5 w-5 rounded-full bg-sky-600 text-white text-[9px] font-bold flex items-center justify-center shrink-0">
+                                    {String(u.name || "U").slice(0, 2).toUpperCase()}
+                                  </span>
+                                  <span className="truncate">{u.name}</span>
+                                </span>
+                                <span className="text-[10px] text-slate-400 truncate">
+                                  {u.jobTitle || u.role || "Member"}
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {nonDmChannels.length === 0 && forwardUsers.length === 0 && (
+                      <div className="text-center py-6 text-slate-400">No matching chats found.</div>
+                    )}
+                  </>
+                );
+              })()}
+            </div>
+
+            {/* Footer */}
+            <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2 shrink-0">
+              <span className="text-[11px] text-slate-500 font-semibold">
+                {forwardChannelIds.length + forwardUserIds.length} selected
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setForwardingMsg(null)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 text-xs font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    forwardingBusy || forwardChannelIds.length + forwardUserIds.length === 0
+                  }
+                  className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-40"
+                >
+                  <Forward className="h-3.5 w-3.5" />
+                  <span>
+                    {forwardingBusy
+                      ? "Forwarding..."
+                      : `Forward (${forwardChannelIds.length + forwardUserIds.length})`}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

@@ -78,6 +78,7 @@ function formatMessage(m) {
     text: m.text || "",
     taskId: m.taskId || "",
     replyTo: m.replyTo?.messageId ? m.replyTo : null,
+    forwardedFrom: m.forwardedFrom?.messageId || m.forwardedFrom?.senderName ? m.forwardedFrom : null,
     editedAt: m.editedAt || "",
     seenBy: Array.isArray(m.seenBy) ? m.seenBy.map(String) : [],
     reactions: Array.isArray(m.reactions) ? m.reactions : [],
@@ -422,7 +423,13 @@ chatRouter.delete("/channels/:id", async (req, res, next) => {
     for (const m of oldMsgs) {
       for (const att of m.attachments || []) {
         if (att?.cloudinaryPublicId) {
-          void deleteFromCloudinary(att.cloudinaryPublicId, att.cloudinaryResourceType || "image");
+          const stillUsedElsewhere = await ChatMessage.exists({
+            channelId: { $ne: ch.id },
+            "attachments.cloudinaryPublicId": att.cloudinaryPublicId,
+          });
+          if (!stillUsedElsewhere) {
+            void deleteFromCloudinary(att.cloudinaryPublicId, att.cloudinaryResourceType || "image");
+          }
         }
       }
     }
@@ -479,11 +486,19 @@ async function publishChannelMessage({
   text = "",
   taskId = "",
   replyTo = null,
+  forwardedFrom = null,
   attachments = [],
 }) {
   const nowIso = new Date().toISOString();
   const cleanText = String(text || "").trim();
   const cleanReply = sanitizeReplyTo(replyTo);
+  const cleanForward =
+    forwardedFrom && typeof forwardedFrom === "object" && (forwardedFrom.messageId || forwardedFrom.senderName)
+      ? {
+          messageId: String(forwardedFrom.messageId || ""),
+          senderName: String(forwardedFrom.senderName || "Team").slice(0, 80),
+        }
+      : null;
   const summary =
     cleanText ||
     (attachments.length === 1
@@ -500,6 +515,7 @@ async function publishChannelMessage({
     text: cleanText,
     taskId: String(taskId || ""),
     replyTo: cleanReply,
+    forwardedFrom: cleanForward,
     seenBy: [String(actorUser.id)],
     attachments,
   });
@@ -687,6 +703,115 @@ chatRouter.patch("/messages/:id", async (req, res, next) => {
   }
 });
 
+// Forward any message and/or its attachments to one or more channels or DM teammates
+chatRouter.post("/messages/:id/forward", async (req, res, next) => {
+  try {
+    const srcMsg = await ChatMessage.findOne({ id: req.params.id }).lean();
+    if (!srcMsg) return res.status(404).json({ error: "Original message not found" });
+
+    if (srcMsg.channelId === "ch-general") await ensureDefaultGeneralChannel();
+    const srcChannel = await ChatChannel.findOne({ id: srcMsg.channelId }).lean();
+    if (!srcChannel || !(await canUserAccessChannel(req.user, srcChannel))) {
+      return res.status(403).json({ error: "Access denied for original message" });
+    }
+
+    const rawChannelIds = Array.isArray(req.body?.targetChannelIds)
+      ? req.body.targetChannelIds.map(String).filter(Boolean)
+      : [];
+    const rawUserIds = Array.isArray(req.body?.targetUserIds)
+      ? req.body.targetUserIds.map(String).filter((id) => id && id !== String(req.user.id))
+      : [];
+
+    if (rawChannelIds.length === 0 && rawUserIds.length === 0) {
+      return res.status(400).json({ error: "Select at least one channel or teammate to forward to." });
+    }
+
+    const targetChannelsMap = new Map();
+
+    for (const cid of rawChannelIds) {
+      if (cid === "ch-general") await ensureDefaultGeneralChannel();
+      const ch = await ChatChannel.findOne({ id: cid });
+      if (ch && (await canUserAccessChannel(req.user, ch))) {
+        targetChannelsMap.set(ch.id, ch);
+      }
+    }
+
+    for (const uid of rawUserIds) {
+      const targetUser = await User.findById(uid).lean();
+      if (!targetUser || !targetUser.isActive) continue;
+      const pair = [String(req.user.id), String(targetUser._id)].sort();
+      const pairId = `dm-${pair[0]}-${pair[1]}`;
+      let dmCh = await ChatChannel.findOne({ id: pairId });
+      if (!dmCh) {
+        dmCh = await ChatChannel.create({
+          id: pairId,
+          name: `${req.user.name} & ${targetUser.name}`,
+          slug: `dm-${pair[0].slice(-4)}-${pair[1].slice(-4)}`,
+          type: "dm",
+          clientId: "",
+          clientName: "Direct Message",
+          color: "#0ea5e9",
+          description: `Direct chat between ${req.user.name} and ${targetUser.name}`,
+          memberUserIds: pair,
+          createdById: String(req.user.id),
+          createdByName: req.user.name,
+          lastMessageAt: new Date().toISOString(),
+          lastMessageText: "",
+          lastSenderName: "",
+        });
+        const formattedNew = await formatChannelForUser(dmCh.toObject(), req.user.id, new Map(), [
+          req.user,
+          targetUser,
+        ]);
+        pushToUsers(pair, "channel_created", formattedNew);
+      }
+      targetChannelsMap.set(dmCh.id, dmCh);
+    }
+
+    const targetChannels = Array.from(targetChannelsMap.values());
+    if (targetChannels.length === 0) {
+      return res.status(400).json({ error: "No valid target chat found" });
+    }
+
+    const srcAtts = Array.isArray(srcMsg.attachments) ? srcMsg.attachments : [];
+    const createdMessages = [];
+    for (const targetCh of targetChannels) {
+      const clonedAtts = srcAtts.map((a) => ({
+        id: `att-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
+        originalName: a.originalName || "file",
+        storedName: a.storedName || "",
+        url: a.url || "",
+        mimeType: a.mimeType || "",
+        kind: a.kind || "file",
+        sizeBytes: Number(a.sizeBytes) || 0,
+        cloudinaryPublicId: a.cloudinaryPublicId || "",
+        cloudinaryResourceType: a.cloudinaryResourceType || "",
+      }));
+
+      const posted = await publishChannelMessage({
+        channel: targetCh,
+        actorUser: req.user,
+        text: srcMsg.text || "",
+        forwardedFrom: {
+          messageId: srcMsg.id,
+          senderName: srcMsg.senderName || "Team",
+        },
+        attachments: clonedAtts,
+      });
+      createdMessages.push(posted);
+    }
+
+    res.status(201).json({
+      ok: true,
+      forwardedCount: createdMessages.length,
+      targetChannelIds: targetChannels.map((c) => c.id),
+      messages: createdMessages,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // Toggle / set WhatsApp-style emoji reaction on any message
 chatRouter.post("/messages/:id/react", async (req, res, next) => {
   try {
@@ -730,6 +855,115 @@ chatRouter.post("/messages/:id/react", async (req, res, next) => {
     });
 
     res.json({ ok: true, message: formattedMsg });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Forward any message and/or its attachments to one or more channels or DM teammates
+chatRouter.post("/messages/:id/forward", async (req, res, next) => {
+  try {
+    const srcMsg = await ChatMessage.findOne({ id: req.params.id }).lean();
+    if (!srcMsg) return res.status(404).json({ error: "Original message not found" });
+
+    if (srcMsg.channelId === "ch-general") await ensureDefaultGeneralChannel();
+    const srcChannel = await ChatChannel.findOne({ id: srcMsg.channelId }).lean();
+    if (!srcChannel || !(await canUserAccessChannel(req.user, srcChannel))) {
+      return res.status(403).json({ error: "Access denied for original message" });
+    }
+
+    const rawChannelIds = Array.isArray(req.body?.targetChannelIds)
+      ? req.body.targetChannelIds.map(String).filter(Boolean)
+      : [];
+    const rawUserIds = Array.isArray(req.body?.targetUserIds)
+      ? req.body.targetUserIds.map(String).filter((id) => id && id !== String(req.user.id))
+      : [];
+
+    if (rawChannelIds.length === 0 && rawUserIds.length === 0) {
+      return res.status(400).json({ error: "Select at least one channel or teammate to forward to." });
+    }
+
+    const targetChannelsMap = new Map();
+
+    for (const cid of rawChannelIds) {
+      if (cid === "ch-general") await ensureDefaultGeneralChannel();
+      const ch = await ChatChannel.findOne({ id: cid });
+      if (ch && (await canUserAccessChannel(req.user, ch))) {
+        targetChannelsMap.set(ch.id, ch);
+      }
+    }
+
+    for (const uid of rawUserIds) {
+      const targetUser = await User.findById(uid).lean();
+      if (!targetUser || !targetUser.isActive) continue;
+      const pair = [String(req.user.id), String(targetUser._id)].sort();
+      const pairId = `dm-${pair[0]}-${pair[1]}`;
+      let dmCh = await ChatChannel.findOne({ id: pairId });
+      if (!dmCh) {
+        dmCh = await ChatChannel.create({
+          id: pairId,
+          name: `${req.user.name} & ${targetUser.name}`,
+          slug: `dm-${pair[0].slice(-4)}-${pair[1].slice(-4)}`,
+          type: "dm",
+          clientId: "",
+          clientName: "Direct Message",
+          color: "#0ea5e9",
+          description: `Direct chat between ${req.user.name} and ${targetUser.name}`,
+          memberUserIds: pair,
+          createdById: String(req.user.id),
+          createdByName: req.user.name,
+          lastMessageAt: new Date().toISOString(),
+          lastMessageText: "",
+          lastSenderName: "",
+        });
+        const formattedNew = await formatChannelForUser(dmCh.toObject(), req.user.id, new Map(), [
+          req.user,
+          targetUser,
+        ]);
+        pushToUsers(pair, "channel_created", formattedNew);
+      }
+      targetChannelsMap.set(dmCh.id, dmCh);
+    }
+
+    const targetChannels = Array.from(targetChannelsMap.values());
+    if (targetChannels.length === 0) {
+      return res.status(400).json({ error: "No valid target chat found" });
+    }
+
+    const srcAtts = Array.isArray(srcMsg.attachments) ? srcMsg.attachments : [];
+    const createdMessages = [];
+    for (const targetCh of targetChannels) {
+      const clonedAtts = srcAtts.map((a) => ({
+        id: `att-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
+        originalName: a.originalName || "file",
+        storedName: a.storedName || "",
+        url: a.url || "",
+        mimeType: a.mimeType || "",
+        kind: a.kind || "file",
+        sizeBytes: Number(a.sizeBytes) || 0,
+        cloudinaryPublicId: a.cloudinaryPublicId || "",
+        cloudinaryResourceType: a.cloudinaryResourceType || "",
+      }));
+
+      const posted = await publishChannelMessage({
+        channel: targetCh,
+        actorUser: req.user,
+        text: srcMsg.text || "",
+        forwardedFrom: {
+          messageId: srcMsg.id,
+          senderName: srcMsg.senderName || "Team",
+        },
+        attachments: clonedAtts,
+      });
+      createdMessages.push(posted);
+    }
+
+    res.status(201).json({
+      ok: true,
+      forwardedCount: createdMessages.length,
+      targetChannelIds: targetChannels.map((c) => c.id),
+      messages: createdMessages,
+    });
   } catch (err) {
     next(err);
   }

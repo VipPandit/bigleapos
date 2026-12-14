@@ -585,6 +585,14 @@ const ChatReactionSchema = new Schema(
   { _id: false }
 );
 
+const ChatForwardSchema = new Schema(
+  {
+    messageId: { type: String, default: "" },
+    senderName: { type: String, default: "" },
+  },
+  { _id: false }
+);
+
 const ChatMessageSchema = new Schema(
   {
     id: { type: String, required: true, unique: true, index: true },
@@ -596,6 +604,7 @@ const ChatMessageSchema = new Schema(
     text: { type: String, default: "" },
     taskId: { type: String, default: "" },
     replyTo: { type: ChatReplySchema, default: null },
+    forwardedFrom: { type: ChatForwardSchema, default: null },
     editedAt: { type: String, default: "" },
     seenBy: { type: [String], default: [] },
     reactions: { type: [ChatReactionSchema], default: [] },

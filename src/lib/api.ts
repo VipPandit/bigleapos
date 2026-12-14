@@ -648,6 +648,17 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ emoji }),
     }),
+  forwardChatMessage: (
+    messageId: string,
+    body: { targetChannelIds?: string[]; targetUserIds?: string[] }
+  ) =>
+    apiFetch<{ ok: boolean; forwardedCount: number; targetChannelIds: string[]; messages: any[] }>(
+      `/api/chat/messages/${messageId}/forward`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      }
+    ),
   markChannelSeen: (channelId: string) =>
     apiFetch<{ ok: boolean }>(`/api/chat/channels/${channelId}/seen`, { method: "POST" }),
   sendCallSignal: (body: {
