@@ -235,11 +235,17 @@ export async function seedIfEmpty() {
 
 export async function seedUsersIfEmpty() {
   const cnt = await User.countDocuments();
-  if (cnt > 0) return;
+  if (cnt > 0) {
+    await User.updateMany(
+      { role: "super_admin", name: "Vipul Sharma" },
+      { $set: { name: "Super Admin" } }
+    ).catch(() => {});
+    return;
+  }
 
   await User.insertMany([
     {
-      name: "Vipul Sharma",
+      name: "Super Admin",
       email: "superadmin@bigleap.in",
       passwordHash: hashPassword("Admin@123"),
       role: "super_admin",

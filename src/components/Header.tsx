@@ -178,7 +178,7 @@ export function Header({
               {isAdmin ? <Shield className="h-4 w-4" /> : <User className="h-4 w-4" />}
             </div>
             <div className="text-right leading-tight">
-              <div className="text-sm font-semibold text-slate-900">{user?.name || "Vipul Sharma"}</div>
+              <div className="text-sm font-semibold text-slate-900">{user?.name || "Super Admin"}</div>
               <div className="text-[11px] text-slate-500">{roleLabel}</div>
             </div>
           </div>
