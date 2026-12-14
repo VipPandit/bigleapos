@@ -2137,12 +2137,16 @@ export function TeamChatPanel({
 
       {/* WhatsApp-Style Forward Message / File Modal */}
       {forwardingMsg && (
-        <div className="absolute inset-0 z-40 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div
+          onClick={() => setForwardingMsg(null)}
+          className="fixed inset-0 z-[90] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+        >
           <form
+            onClick={(e) => e.stopPropagation()}
             onSubmit={handleSubmitForward}
-            className="w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[85vh]"
+            className="w-[410px] max-w-[94vw] max-h-[min(430px,82vh)] rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden flex flex-col"
           >
-            <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between gap-2 shrink-0">
+            <div className="px-3.5 py-2.5 bg-slate-900 text-white flex items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-2 text-xs font-bold">
                 <Forward className="h-4 w-4 text-emerald-400" />
                 <span>Forward Message / File</span>
@@ -2157,7 +2161,7 @@ export function TeamChatPanel({
             </div>
 
             {/* Content Preview */}
-            <div className="px-4 py-2.5 bg-emerald-50/70 border-b border-emerald-100 text-[11px] text-slate-700 shrink-0">
+            <div className="px-3.5 py-2 bg-emerald-50/70 border-b border-emerald-100 text-[11px] text-slate-700 shrink-0">
               <div className="font-bold text-emerald-800 truncate">
                 From: {forwardingMsg.senderName || "Team"}
               </div>
@@ -2190,7 +2194,7 @@ export function TeamChatPanel({
             </div>
 
             {/* Channels & Team Users Checklist */}
-            <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3 text-xs">
+            <div className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-2.5 text-xs">
               {(() => {
                 const q = forwardSearch.trim().toLowerCase();
                 const nonDmChannels = sortedChannels.filter(
@@ -2299,7 +2303,7 @@ export function TeamChatPanel({
             </div>
 
             {/* Footer */}
-            <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2 shrink-0">
+            <div className="px-3.5 py-2.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2 shrink-0">
               <span className="text-[11px] text-slate-500 font-semibold">
                 {forwardChannelIds.length + forwardUserIds.length} selected
               </span>
