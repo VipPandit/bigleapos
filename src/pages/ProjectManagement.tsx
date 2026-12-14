@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Badge, Button, Card, CardHeader, ProgressBar } from "../components/ui";
 import { EmbeddedTeamChat } from "../components/TeamChatWidget";
+import { useOptionalTeamChat } from "../context/ChatContext";
 import { api, withAuthToken } from "../lib/api";
 import {
   getChromeNotifStatus,
@@ -73,6 +74,8 @@ export function ProjectManagement({
   onLogout: () => void;
 }) {
   const isAdmin = user?.role === "super_admin" || user?.role === "admin";
+  const chatCtx = useOptionalTeamChat();
+  const chatUnreadBadge = Number(chatCtx?.totalBadge) || 0;
 
   const [tab, setTab] = useState<PmTab>("overview");
   const [mobileMenu, setMobileMenu] = useState(false);
@@ -521,7 +524,7 @@ export function ProjectManagement({
     { key: "list", label: "Tasks List", icon: ListTodo, badge: tasks.length },
     { key: "milestones", label: "Milestones & Timeline", icon: MilestoneIcon, badge: milestones.length },
     { key: "timesheets", label: "Timesheets", icon: Clock },
-    { key: "chat", label: "Team & Project Chat", icon: MessageCircle },
+    { key: "chat", label: "Team & Project Chat", icon: MessageCircle, badge: chatUnreadBadge > 0 ? chatUnreadBadge : undefined },
     { key: "team", label: "Users & Team", icon: UsersIcon, badge: users.length },
   ];
 

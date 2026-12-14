@@ -1,6 +1,76 @@
 export type ChromeNotifState = "granted" | "default" | "denied" | "insecure" | "unsupported";
 
+const SOUND_MUTE_KEY = "bigleap_notif_sound_muted";
 let swRegPromise: Promise<ServiceWorkerRegistration | null> | null = null;
+let sharedAudioCtx: AudioContext | null = null;
+
+function getAudioContext(): AudioContext | null {
+  if (typeof window === "undefined") return null;
+  const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) return null;
+  if (!sharedAudioCtx) {
+    sharedAudioCtx = new AudioCtx();
+  }
+  return sharedAudioCtx;
+}
+
+export function isSoundMuted(): boolean {
+  try {
+    return localStorage.getItem(SOUND_MUTE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function setSoundMuted(muted: boolean): void {
+  try {
+    localStorage.setItem(SOUND_MUTE_KEY, muted ? "1" : "0");
+  } catch {}
+}
+
+/** Resume/unlock Web Audio on the first user gesture so background notifications can chime reliably. */
+export function unlockNotificationAudio(): void {
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    if (ctx.state === "suspended") {
+      ctx.resume().catch(() => {});
+    }
+  } catch {}
+}
+
+/** Play a clear, pleasant two-note notification chime (like standard chat/OS alerts). */
+export async function playNotificationSound(): Promise<void> {
+  if (isSoundMuted()) return;
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    if (ctx.state === "suspended") {
+      await ctx.resume().catch(() => {});
+    }
+    if (ctx.state !== "running") return;
+
+    const now = ctx.currentTime;
+    const notes = [
+      { freq: 784, start: 0, duration: 0.11, peak: 0.18 }, // G5
+      { freq: 1046.5, start: 0.095, duration: 0.18, peak: 0.2 }, // C6
+    ];
+
+    for (const note of notes) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(note.freq, now + note.start);
+      gain.gain.setValueAtTime(0.0001, now + note.start);
+      gain.gain.linearRampToValueAtTime(note.peak, now + note.start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + note.start + note.duration);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + note.start);
+      osc.stop(now + note.start + note.duration + 0.01);
+    }
+  } catch {}
+}
 
 export function registerNotificationWorker(): Promise<ServiceWorkerRegistration | null> {
   if (typeof window === "undefined" || !("serviceWorker" in navigator) || !window.isSecureContext) {
@@ -80,6 +150,7 @@ export async function triggerChromeOsNotification({
         tag: tag || `bl-${Date.now()}`,
         renotify: true,
         requireInteraction: false,
+        silent: false,
         data: {
           ...(data || {}),
           url: window.location.pathname || "/projectmanagament",
@@ -95,6 +166,7 @@ export async function triggerChromeOsNotification({
     const n = new Notification(title, {
       body: body || "",
       tag: tag || `bl-${Date.now()}`,
+      silent: false,
     });
     n.onclick = () => {
       window.focus();

@@ -22,6 +22,8 @@ import {
   Upload,
   UserCheck,
   Users,
+  Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
 
@@ -53,6 +55,8 @@ export function TeamChatPanel({
   loadingMsgs,
   sseConnected,
   chromeStatus,
+  soundMuted,
+  onToggleSound,
   onRequestChrome,
   onTestChrome,
   onRefresh,
@@ -73,6 +77,8 @@ export function TeamChatPanel({
   loadingMsgs: boolean;
   sseConnected: boolean;
   chromeStatus: { state: ChromeNotifState; isSecure: boolean; localhostUrl: string };
+  soundMuted?: boolean;
+  onToggleSound?: () => void;
   onRequestChrome: () => void;
   onTestChrome: () => void;
   onRefresh: () => Promise<void> | void;
@@ -109,9 +115,57 @@ export function TeamChatPanel({
     [channels, activeChannelId]
   );
 
-  const projectChannels = channels.filter((c) => c.type === "project");
-  const generalChannels = channels.filter((c) => c.type === "general");
-  const dmChannels = channels.filter((c) => c.type === "dm");
+  const sortedChannels = useMemo(() => {
+    return [...channels].sort((a, b) => {
+      const ua = Number(a.unreadCount) || 0;
+      const ub = Number(b.unreadCount) || 0;
+      if ((ua > 0) !== (ub > 0)) return ub > 0 ? 1 : -1;
+      const ta = a.lastMessageAt ? new Date(a.lastMessageAt).getTime() : 0;
+      const tb = b.lastMessageAt ? new Date(b.lastMessageAt).getTime() : 0;
+      if (tb !== ta) return tb - ta;
+      return String(a.name || "").localeCompare(String(b.name || ""));
+    });
+  }, [channels]);
+
+  const unreadPriorityChannels = useMemo(
+    () => sortedChannels.filter((c) => (Number(c.unreadCount) || 0) > 0),
+    [sortedChannels]
+  );
+
+  const projectChannels = useMemo(
+    () => sortedChannels.filter((c) => c.type === "project"),
+    [sortedChannels]
+  );
+  const generalChannels = useMemo(
+    () => sortedChannels.filter((c) => c.type === "general"),
+    [sortedChannels]
+  );
+  const dmChannels = useMemo(
+    () => sortedChannels.filter((c) => c.type === "dm"),
+    [sortedChannels]
+  );
+
+  const sortedDmUsers = useMemo(() => {
+    const others = teamUsers.filter((u) => String(u.id) !== String(user?.id));
+    return others
+      .map((u) => {
+        const existingDm = dmChannels.find(
+          (d) =>
+            (Array.isArray(d.members) && d.members.some((m: any) => String(m.id) === String(u.id))) ||
+            d.name === u.name
+        );
+        return { userObj: u, existingDm };
+      })
+      .sort((a, b) => {
+        const ua = Number(a.existingDm?.unreadCount) || 0;
+        const ub = Number(b.existingDm?.unreadCount) || 0;
+        if ((ua > 0) !== (ub > 0)) return ub > 0 ? 1 : -1;
+        const ta = a.existingDm?.lastMessageAt ? new Date(a.existingDm.lastMessageAt).getTime() : 0;
+        const tb = b.existingDm?.lastMessageAt ? new Date(b.existingDm.lastMessageAt).getTime() : 0;
+        if (tb !== ta) return tb - ta;
+        return String(a.userObj.name || "").localeCompare(String(b.userObj.name || ""));
+      });
+  }, [teamUsers, dmChannels, user?.id]);
 
   // Preview URLs for pending image files
   const pendingPreviews = useMemo(
@@ -302,6 +356,51 @@ export function TeamChatPanel({
           </div>
 
           <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-4 text-xs">
+            {unreadPriorityChannels.length > 0 && (
+              <div>
+                <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-emerald-400 flex items-center justify-between">
+                  <span>New / Unread Messages</span>
+                  <span className="px-1.5 py-0.2 rounded-full bg-emerald-500/20 text-emerald-300 text-[9px]">
+                    {unreadPriorityChannels.length}
+                  </span>
+                </div>
+                <div className="space-y-1">
+                  {unreadPriorityChannels.map((c) => (
+                    <button
+                      key={`unread-${c.id}`}
+                      type="button"
+                      onClick={() => {
+                        onSelectChannel(c.id);
+                        setCreateChannelOpen(false);
+                      }}
+                      className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg border transition-colors ${
+                        activeChannel?.id === c.id
+                          ? "bg-emerald-600/30 border-emerald-400/50 text-white font-semibold"
+                          : "bg-emerald-950/60 border-emerald-500/30 text-emerald-100 hover:bg-emerald-900/60"
+                      }`}
+                    >
+                      <div className="min-w-0 text-left pr-2">
+                        <div className="truncate font-semibold flex items-center gap-1.5">
+                          <span className="h-2 w-2 rounded-full bg-emerald-400 shrink-0 animate-pulse" />
+                          <span className="truncate">
+                            {c.type === "dm" ? c.name : `#${c.slug || c.name}`}
+                          </span>
+                        </div>
+                        {c.lastMessageText && (
+                          <div className="text-[10px] text-emerald-200/80 truncate mt-0.5">
+                            {c.lastSenderName ? `${c.lastSenderName}: ` : ""}{c.lastMessageText}
+                          </div>
+                        )}
+                      </div>
+                      <span className="px-1.5 py-0.5 rounded-full bg-emerald-500 text-slate-950 text-[10px] font-extrabold shrink-0">
+                        {c.unreadCount}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div>
               <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
                 Workspace Channels
@@ -399,35 +498,50 @@ export function TeamChatPanel({
 
             <div>
               <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                Direct Team Chat ({teamUsers.filter((u) => u.id !== user?.id).length})
+                Direct Team Chat ({sortedDmUsers.length})
               </div>
               <div className="space-y-0.5">
-                {teamUsers
-                  .filter((u) => u.id !== user?.id)
-                  .map((u) => {
-                    const existingDm = dmChannels.find((d) => d.name === u.name);
-                    const active = existingDm && activeChannel?.id === existingDm.id;
-                    return (
-                      <button
-                        key={u.id}
-                        type="button"
-                        onClick={() => handleOpenDm(u)}
-                        className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg transition-colors ${
-                          active ? "bg-sky-600/25 text-white font-semibold" : "text-slate-300 hover:bg-slate-900"
-                        }`}
-                      >
-                        <span className="inline-flex items-center gap-2 truncate">
-                          <span className="h-2 w-2 rounded-full bg-emerald-400 shrink-0" />
-                          <span className="truncate">{u.name}</span>
+                {sortedDmUsers.map(({ userObj: u, existingDm }) => {
+                  const active = existingDm && activeChannel?.id === existingDm.id;
+                  const unread = Number(existingDm?.unreadCount) || 0;
+                  return (
+                    <button
+                      key={u.id}
+                      type="button"
+                      onClick={() => handleOpenDm(u)}
+                      className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg transition-colors ${
+                        active
+                          ? "bg-sky-600/25 text-white font-semibold"
+                          : unread > 0
+                          ? "bg-emerald-500/10 text-emerald-100 hover:bg-emerald-500/20"
+                          : "text-slate-300 hover:bg-slate-900"
+                      }`}
+                    >
+                      <div className="min-w-0 text-left flex items-center gap-2 pr-2">
+                        <span
+                          className={`h-2 w-2 rounded-full shrink-0 ${
+                            unread > 0 ? "bg-emerald-400 animate-pulse" : "bg-emerald-400"
+                          }`}
+                        />
+                        <div className="min-w-0">
+                          <div className={`truncate ${unread > 0 ? "font-bold text-white" : ""}`}>
+                            {u.name}
+                          </div>
+                          {existingDm?.lastMessageText && (
+                            <div className="text-[10px] text-slate-400 truncate max-w-[140px]">
+                              {existingDm.lastMessageText}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      {unread > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-emerald-500 text-slate-950 text-[10px] font-extrabold shrink-0">
+                          {unread}
                         </span>
-                        {existingDm?.unreadCount > 0 && (
-                          <span className="px-1.5 py-0.5 rounded-full bg-red-500 text-white text-[10px] font-bold">
-                            {existingDm.unreadCount}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -472,6 +586,20 @@ export function TeamChatPanel({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            {onToggleSound && (
+              <button
+                type="button"
+                onClick={onToggleSound}
+                className={`p-1.5 rounded-md text-[10px] font-semibold inline-flex items-center gap-1 ${
+                  soundMuted
+                    ? "bg-slate-700/60 text-slate-300 hover:bg-slate-700"
+                    : "bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30"
+                }`}
+                title={soundMuted ? "Notification sound muted — Click to unmute" : "Notification sound ON — Click to mute"}
+              >
+                {soundMuted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+              </button>
+            )}
             {chromeStatus.state === "granted" ? (
               <button
                 type="button"
@@ -562,7 +690,7 @@ export function TeamChatPanel({
                 <Plus className="h-3 w-3" /> Project Channel
               </button>
 
-              {channels.map((c) => {
+              {sortedChannels.map((c) => {
                 const active = activeChannel?.id === c.id;
                 return (
                   <button
@@ -575,6 +703,8 @@ export function TeamChatPanel({
                     className={`shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-semibold border inline-flex items-center gap-1.5 transition-colors ${
                       active
                         ? "bg-slate-900 text-white border-slate-900"
+                        : c.unreadCount > 0
+                        ? "bg-emerald-50 text-emerald-900 border-emerald-400 shadow-sm"
                         : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
                     }`}
                   >
@@ -586,7 +716,7 @@ export function TeamChatPanel({
                     )}
                     <span>{c.type === "dm" ? `@${c.name}` : `#${c.slug || c.name}`}</span>
                     {c.unreadCount > 0 && (
-                      <span className="px-1 rounded-full bg-red-500 text-white text-[9px] font-bold">
+                      <span className="px-1 rounded-full bg-emerald-600 text-white text-[9px] font-bold">
                         {c.unreadCount}
                       </span>
                     )}
@@ -595,21 +725,31 @@ export function TeamChatPanel({
               })}
             </div>
 
-            {teamUsers.filter((u) => u.id !== user?.id).length > 0 && (
+            {sortedDmUsers.length > 0 && (
               <div className="flex items-center gap-1 overflow-x-auto text-[10px]">
                 <span className="text-slate-400 font-semibold shrink-0">DM:</span>
-                {teamUsers
-                  .filter((u) => u.id !== user?.id)
-                  .map((u) => (
+                {sortedDmUsers.map(({ userObj: u, existingDm }) => {
+                  const unread = Number(existingDm?.unreadCount) || 0;
+                  return (
                     <button
                       key={u.id}
                       type="button"
                       onClick={() => handleOpenDm(u)}
-                      className="shrink-0 px-2 py-0.5 rounded-full bg-white border border-slate-200 hover:border-sky-400 text-slate-600 hover:text-sky-700"
+                      className={`shrink-0 px-2 py-0.5 rounded-full border inline-flex items-center gap-1 ${
+                        unread > 0
+                          ? "bg-emerald-50 border-emerald-400 text-emerald-800 font-bold"
+                          : "bg-white border-slate-200 hover:border-sky-400 text-slate-600 hover:text-sky-700"
+                      }`}
                     >
-                      {u.name}
+                      <span>{u.name}</span>
+                      {unread > 0 && (
+                        <span className="px-1 rounded-full bg-emerald-600 text-white text-[9px] font-bold">
+                          {unread}
+                        </span>
+                      )}
                     </button>
-                  ))}
+                  );
+                })}
               </div>
             )}
           </div>

@@ -1,7 +1,14 @@
 import { useEffect } from "react";
 import { useTeamChat } from "../context/ChatContext";
 import { TeamChatPanel } from "./TeamChatPanel";
-import { Bell, CheckSquare, MessageCircle, X } from "lucide-react";
+import { Bell, CheckSquare, MessageCircle, Volume2, VolumeX, X } from "lucide-react";
+
+function getInitials(label?: string) {
+  const clean = String(label || "BL").trim();
+  const parts = clean.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  return clean.slice(0, 2).toUpperCase();
+}
 
 export function EmbeddedTeamChat() {
   const {
@@ -17,6 +24,8 @@ export function EmbeddedTeamChat() {
     loadingMsgs,
     sseConnected,
     chromeStatus,
+    soundMuted,
+    toggleSoundMuted,
     requestChromePermission,
     testChromeNotification,
     refreshBootstrap,
@@ -45,6 +54,8 @@ export function EmbeddedTeamChat() {
         loadingMsgs={loadingMsgs}
         sseConnected={sseConnected}
         chromeStatus={chromeStatus}
+        soundMuted={soundMuted}
+        onToggleSound={toggleSoundMuted}
         onRequestChrome={requestChromePermission}
         onTestChrome={testChromeNotification}
         onRefresh={refreshBootstrap}
@@ -72,8 +83,11 @@ export function TeamChatWidget() {
     loadingMsgs,
     sseConnected,
     chromeStatus,
+    soundMuted,
+    toggleSoundMuted,
     requestChromePermission,
     testChromeNotification,
+    openNotificationTarget,
     refreshBootstrap,
     appendMessage,
     livePopups,
@@ -81,7 +95,6 @@ export function TeamChatWidget() {
     totalBadge,
     initialCreateProject,
     clearInitialCreateProject,
-    onOpenPmTasks,
   } = useTeamChat();
 
   const notifPerm = chromeStatus.state;
@@ -89,47 +102,72 @@ export function TeamChatWidget() {
 
   return (
     <>
-      {/* Live Floating Chrome-Style Notification Popups (Top Right) */}
+      {/* WhatsApp-Style Live Floating Notification Popups (Above Project & Workspace UI) */}
       {livePopups.length > 0 && (
-        <div className="fixed top-4 right-4 z-[60] space-y-2 w-80 max-w-[92vw]">
-          {livePopups.map((p) => (
-            <div
-              key={p.id}
-              onClick={() => {
-                if (p.channelId) {
-                  setActiveChannelId(p.channelId);
-                  if (!embeddedOpen) setMode("dock");
-                } else if (p.taskId && onOpenPmTasks) {
-                  onOpenPmTasks(p.clientId);
-                }
-                dismissPopup(p.id);
-              }}
-              className="cursor-pointer rounded-xl bg-slate-900 text-white border border-emerald-500/40 shadow-2xl p-3.5 flex items-start gap-3 animate-in fade-in slide-in-from-top-2"
-            >
-              <div className="h-8 w-8 rounded-lg bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
-                {p.type === "task_assigned" || p.type === "task_updated" ? (
-                  <CheckSquare className="h-4 w-4" />
-                ) : (
-                  <Bell className="h-4 w-4" />
-                )}
-              </div>
-              <div className="min-w-0 flex-1 text-xs">
-                <div className="font-bold text-white truncate">{p.title}</div>
-                <div className="text-slate-300 line-clamp-2 mt-0.5">{p.message}</div>
-                <div className="text-[10px] text-emerald-400 mt-1 font-semibold">Click to open →</div>
-              </div>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  dismissPopup(p.id);
-                }}
-                className="text-slate-400 hover:text-white"
+        <div className="fixed top-4 right-4 z-[80] space-y-2.5 w-80 sm:w-96 max-w-[94vw]">
+          {livePopups.map((p) => {
+            const isTask = p.type === "task_assigned" || p.type === "task_updated" || p.type === "project_added";
+            const senderLabel = p.actorName || p.title || "Team Member";
+            return (
+              <div
+                key={p.id}
+                onClick={() => openNotificationTarget(p)}
+                className="cursor-pointer rounded-2xl bg-[#111b21] text-white border border-emerald-500/50 shadow-[0_20px_50px_rgba(0,0,0,0.45)] overflow-hidden hover:border-emerald-400 transition-all animate-in fade-in slide-in-from-top-2"
               >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          ))}
+                <div className="px-3.5 py-1.5 bg-[#005c4b] flex items-center justify-between gap-2 text-[10px]">
+                  <span className="font-bold tracking-wide uppercase inline-flex items-center gap-1.5 text-emerald-100">
+                    {isTask ? <CheckSquare className="h-3 w-3" /> : <MessageCircle className="h-3 w-3" />}
+                    {isTask ? "Task Notification" : "New Team Message"}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {p.projectName && (
+                      <span className="px-1.5 py-0.5 rounded bg-black/25 text-emerald-100 font-semibold truncate max-w-[140px]">
+                        {p.projectName}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleSoundMuted();
+                      }}
+                      className="text-emerald-100/80 hover:text-white"
+                      title={soundMuted ? "Unmute sound" : "Mute sound"}
+                    >
+                      {soundMuted ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        dismissPopup(p.id);
+                      }}
+                      className="text-emerald-100/80 hover:text-white"
+                      title="Dismiss popup"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="p-3.5 flex items-start gap-3">
+                  <div className="h-10 w-10 rounded-full bg-[#00a884] text-[#08241d] font-extrabold text-xs flex items-center justify-center shrink-0 shadow-sm">
+                    {isTask ? <CheckSquare className="h-5 w-5" /> : getInitials(senderLabel)}
+                  </div>
+                  <div className="min-w-0 flex-1 text-xs">
+                    <div className="font-bold text-white truncate">{senderLabel}</div>
+                    {p.title && p.title !== senderLabel && (
+                      <div className="text-[11px] font-medium text-emerald-300 truncate">{p.title}</div>
+                    )}
+                    <div className="text-slate-200 line-clamp-2 mt-0.5 leading-snug">{p.message}</div>
+                    <div className="mt-2 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#00a884]/20 border border-[#00a884]/40 text-[#25d366] text-[10px] font-bold">
+                      {p.channelId ? "Click to Open & Reply →" : "Click to Open Project →"}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -183,8 +221,8 @@ export function TeamChatWidget() {
             <div
               className={
                 mode === "expanded"
-                  ? "fixed inset-3 md:inset-6 z-50 rounded-2xl shadow-2xl border border-slate-200 overflow-hidden bg-white"
-                  : "fixed bottom-4 right-4 z-50 w-[420px] max-w-[calc(100vw-1.5rem)] h-[600px] max-h-[86vh] rounded-2xl shadow-2xl border border-slate-200 overflow-hidden bg-white"
+                  ? "fixed inset-3 md:inset-6 z-[75] rounded-2xl shadow-2xl border border-slate-200 overflow-hidden bg-white"
+                  : "fixed bottom-4 right-4 z-[75] w-[420px] max-w-[calc(100vw-1.5rem)] h-[600px] max-h-[86vh] rounded-2xl shadow-2xl border border-slate-200 overflow-hidden bg-white"
               }
             >
               <TeamChatPanel
@@ -200,6 +238,8 @@ export function TeamChatWidget() {
                 loadingMsgs={loadingMsgs}
                 sseConnected={sseConnected}
                 chromeStatus={chromeStatus}
+                soundMuted={soundMuted}
+                onToggleSound={toggleSoundMuted}
                 onRequestChrome={requestChromePermission}
                 onTestChrome={testChromeNotification}
                 onRefresh={refreshBootstrap}

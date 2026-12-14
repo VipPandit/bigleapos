@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useOptionalTeamChat } from "../context/ChatContext";
 import { cn } from "../utils/cn";
 import {
   LayoutDashboard,
@@ -84,6 +85,8 @@ export function Sidebar({
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
 }) {
+  const chatCtx = useOptionalTeamChat();
+  const chatBadge = Number(chatCtx?.totalBadge) || 0;
   const isAdmin = user?.role === "super_admin" || user?.role === "admin";
   const visiblePrimary = primaryItems.filter((item) => !item.adminOnly || isAdmin);
   const visibleMore = moreItems.filter((item) => !item.adminOnly || isAdmin);
@@ -110,6 +113,11 @@ export function Sidebar({
       >
         <Icon className={cn("h-4 w-4 shrink-0", active ? "text-violet-400" : "")} />
         <span className="flex-1 text-left truncate">{label}</span>
+        {item.key === "team-chat" && chatBadge > 0 && (
+          <span className="px-1.5 py-0.5 rounded-full bg-emerald-500 text-slate-950 text-[10px] font-extrabold">
+            {chatBadge > 99 ? "99+" : chatBadge}
+          </span>
+        )}
         {active && <ChevronRight className="h-3 w-3 text-violet-400" />}
       </button>
     );

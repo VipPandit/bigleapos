@@ -3,9 +3,13 @@ import { api, apiUrl, getAuthToken } from "../lib/api";
 import {
   ChromeNotifState,
   getChromeNotifStatus,
+  isSoundMuted,
+  playNotificationSound,
   registerNotificationWorker,
   requestChromeNotifPermission,
+  setSoundMuted,
   triggerChromeOsNotification,
+  unlockNotificationAudio,
 } from "../lib/chromeNotifications";
 
 export type WidgetMode = "minimized" | "dock" | "expanded";
@@ -28,25 +32,6 @@ function saveSeenIds(set: Set<string>) {
   } catch { }
 }
 
-function playSoftPing() {
-  try {
-    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = "sine";
-    osc.frequency.setValueAtTime(660, ctx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.08);
-    gain.gain.setValueAtTime(0.05, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.19);
-  } catch { }
-}
-
 interface ChatContextValue {
   user: any;
   mode: WidgetMode;
@@ -63,8 +48,11 @@ interface ChatContextValue {
   loadingMsgs: boolean;
   sseConnected: boolean;
   chromeStatus: { state: ChromeNotifState; isSecure: boolean; localhostUrl: string };
+  soundMuted: boolean;
+  toggleSoundMuted: () => void;
   requestChromePermission: () => Promise<void>;
   testChromeNotification: () => void;
+  openNotificationTarget: (notif: any) => void;
   refreshBootstrap: () => Promise<void>;
   appendMessage: (msg: any) => void;
   unreadNotifications: any[];
@@ -97,6 +85,7 @@ export function ChatProvider({
   const [loadingChannelId, setLoadingChannelId] = useState<string>("");
   const [sseConnected, setSseConnected] = useState(false);
   const [chromeStatus, setChromeStatus] = useState(() => getChromeNotifStatus());
+  const [soundMuted, setSoundMutedState] = useState(() => isSoundMuted());
   const [unreadNotifications, setUnreadNotifications] = useState<any[]>([]);
   const [livePopups, setLivePopups] = useState<any[]>([]);
   const [initialCreateProject, setInitialCreateProject] = useState<{
@@ -148,18 +137,41 @@ export function ChatProvider({
   );
   const totalBadge = totalUnreadMessages + taskUnreadCount;
 
+  function openNotificationTarget(notif: any) {
+    if (!notif) return;
+    unlockNotificationAudio();
+    if (notif.channelId) {
+      setActiveChannelId(notif.channelId);
+      if (!embeddedOpen) setMode("dock");
+      setChannels((prev) => prev.map((c) => (c.id === notif.channelId ? { ...c, unreadCount: 0 } : c)));
+      setUnreadNotifications((prev) => prev.filter((n) => n.channelId !== notif.channelId));
+      setLivePopups((prev) => prev.filter((p) => p.channelId !== notif.channelId && p.id !== notif.id));
+      api.markNotificationsRead({ channelId: notif.channelId }).catch(() => {});
+      if (!channels.some((c) => c.id === notif.channelId)) {
+        refreshBootstrap();
+      }
+      return;
+    }
+    if (notif.taskId && onOpenPmTasks) {
+      onOpenPmTasks(notif.clientId);
+      setUnreadNotifications((prev) => prev.filter((n) => n.id !== notif.id));
+      setLivePopups((prev) => prev.filter((p) => p.id !== notif.id));
+      api.markNotificationsRead({ notificationId: notif.id }).catch(() => {});
+    }
+  }
+
   function fireChromeAndToastNotification(notif: any) {
     if (!notif || !notif.id) return;
     if (seenNotifIdsRef.current.has(notif.id)) return;
     seenNotifIdsRef.current.add(notif.id);
     saveSeenIds(seenNotifIdsRef.current);
 
-    playSoftPing();
+    playNotificationSound();
 
-    setLivePopups((prev) => [notif, ...prev].slice(0, 3));
+    setLivePopups((prev) => [notif, ...prev.filter((x) => x.id !== notif.id)].slice(0, 4));
     setTimeout(() => {
       setLivePopups((prev) => prev.filter((x) => x.id !== notif.id));
-    }, 7000);
+    }, 10000);
 
     triggerChromeOsNotification({
       title: notif.title || "Big Leap OS Notification",
@@ -170,28 +182,48 @@ export function ChatProvider({
         taskId: notif.taskId || "",
         clientId: notif.clientId || "",
       },
-      onClick: () => {
-        if (notif.channelId) {
-          setActiveChannelId(notif.channelId);
-          setMode("dock");
-        } else if (notif.taskId && onOpenPmTasks) {
-          onOpenPmTasks(notif.clientId);
-        }
-      },
+      onClick: () => openNotificationTarget(notif),
     });
   }
 
+  function toggleSoundMuted() {
+    const next = !soundMuted;
+    setSoundMuted(next);
+    setSoundMutedState(next);
+    if (!next) {
+      unlockNotificationAudio();
+      playNotificationSound();
+    }
+  }
+
   async function requestChromePermission() {
+    unlockNotificationAudio();
     await requestChromeNotifPermission();
     setChromeStatus(getChromeNotifStatus());
     window.dispatchEvent(new CustomEvent("bigleap:chrome-status"));
   }
 
   function testChromeNotification() {
-    triggerChromeOsNotification({
+    unlockNotificationAudio();
+    playNotificationSound();
+    const testNotif = {
+      id: `test-${Date.now()}`,
+      type: "chat_message",
+      actorName: user?.name || "Big Leap Alert",
+      projectName: "Team Alert Test",
       title: "Big Leap Test Notification",
-      body: "Chrome desktop alerts bilkul sahi kaam kar rahe hain!",
-      tag: `test-${Date.now()}`,
+      message: "Notification sound aur WhatsApp-style alert popup bilkul sahi kaam kar raha hai!",
+      channelId: activeChannelRef.current || "ch-general",
+      createdAt: new Date().toISOString(),
+    };
+    setLivePopups((prev) => [testNotif, ...prev].slice(0, 4));
+    setTimeout(() => {
+      setLivePopups((prev) => prev.filter((x) => x.id !== testNotif.id));
+    }, 8000);
+    triggerChromeOsNotification({
+      title: testNotif.title,
+      body: testNotif.message,
+      tag: testNotif.id,
     });
   }
 
@@ -317,6 +349,10 @@ export function ChatProvider({
     registerNotificationWorker();
     refreshBootstrap();
 
+    const unlockOnGesture = () => unlockNotificationAudio();
+    window.addEventListener("pointerdown", unlockOnGesture, { passive: true });
+    window.addEventListener("keydown", unlockOnGesture, { passive: true });
+
     const syncChromeStatus = () => setChromeStatus(getChromeNotifStatus());
     window.addEventListener("bigleap:chrome-status", syncChromeStatus);
 
@@ -348,8 +384,13 @@ export function ChatProvider({
             appendMessage(msg);
             api.markNotificationsRead({ channelId: payload.channelId }).catch(() => { });
           }
-          setChannels((prev) =>
-            prev.map((c) => {
+          setChannels((prev) => {
+            const hasChannel = prev.some((c) => c.id === payload.channelId);
+            if (!hasChannel) {
+              refreshBootstrap();
+              return prev;
+            }
+            return prev.map((c) => {
               if (c.id !== payload.channelId) return c;
               const viewing = payload.channelId === activeChannelRef.current && chatVisibleRef.current;
               const isSelf = String(msg.senderUserId) === String(user.id);
@@ -360,8 +401,8 @@ export function ChatProvider({
                 lastSenderName: msg.senderName,
                 unreadCount: viewing || isSelf ? c.unreadCount : (Number(c.unreadCount) || 0) + 1,
               };
-            })
-          );
+            });
+          });
         } catch { }
       });
       es.addEventListener("channel_created", () => {
@@ -408,6 +449,8 @@ export function ChatProvider({
     return () => {
       es?.close();
       clearInterval(fallbackInterval);
+      window.removeEventListener("pointerdown", unlockOnGesture);
+      window.removeEventListener("keydown", unlockOnGesture);
       window.removeEventListener("bigleap:chrome-status", syncChromeStatus);
       navigator.serviceWorker?.removeEventListener?.("message", onSwMsg);
     };
@@ -471,8 +514,11 @@ export function ChatProvider({
         loadingMsgs,
         sseConnected,
         chromeStatus,
+        soundMuted,
+        toggleSoundMuted,
         requestChromePermission,
         testChromeNotification,
+        openNotificationTarget,
         refreshBootstrap,
         appendMessage,
         unreadNotifications,
@@ -493,4 +539,8 @@ export function useTeamChat() {
   const ctx = useContext(ChatContext);
   if (!ctx) throw new Error("useTeamChat must be used inside ChatProvider");
   return ctx;
+}
+
+export function useOptionalTeamChat() {
+  return useContext(ChatContext);
 }
