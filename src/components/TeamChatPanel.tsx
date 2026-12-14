@@ -3,6 +3,7 @@ import { api, withAuthToken } from "../lib/api";
 import { ChromeNotifState } from "../lib/chromeNotifications";
 import { openImageLightbox } from "./ImageLightbox";
 import {
+  AtSign,
   Bell,
   BellOff,
   Download,
@@ -17,6 +18,7 @@ import {
   Paperclip,
   Plus,
   Send,
+  Smile,
   Sparkles,
   Trash2,
   Upload,
@@ -26,6 +28,56 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
+
+const EMOJI_GROUPS: { label: string; emojis: string[] }[] = [
+  {
+    label: "Popular",
+    emojis: ["👍", "❤️", "😂", "🔥", "✅", "🚀", "🎉", "👏", "🙏", "👀", "💯", "👌", "🙌", "✨", "⚡", "🥳"],
+  },
+  {
+    label: "Faces",
+    emojis: ["😀", "😁", "😊", "😉", "😍", "🤩", "😎", "🤔", "😮", "😢", "😅", "🤣", "🙃", "😇", "🤝", "🫶"],
+  },
+  {
+    label: "Work",
+    emojis: ["📌", "📅", "📢", "💡", "🎬", "📸", "📊", "📝", "💼", "⏰", "🔗", "📎", "💬", "🔔", "⭐", "🏆"],
+  },
+];
+
+function escapeRegExp(str: string) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function renderMessageWithMentions(text: string, isMine: boolean, usersList: any[]) {
+  if (!text) return null;
+  const knownNames = Array.from(
+    new Set(
+      [
+        "everyone",
+        "channel",
+        ...(usersList || []).map((u) => String(u?.name || "").trim()).filter(Boolean),
+      ].sort((a, b) => b.length - a.length)
+    )
+  );
+  const patternParts = [...knownNames.map((n) => `@${escapeRegExp(n)}`), "@[a-zA-Z0-9_.-]+"];
+  const regex = new RegExp(`(${patternParts.join("|")})`, "gi");
+  const parts = text.split(regex);
+  return parts.map((part, idx) => {
+    if (part.startsWith("@") && part.length > 1) {
+      return (
+        <span
+          key={idx}
+          className={`inline-block px-1 py-0.2 rounded font-semibold ${
+            isMine ? "bg-white/20 text-white" : "bg-indigo-100 text-indigo-800"
+          }`}
+        >
+          {part}
+        </span>
+      );
+    }
+    return <span key={idx}>{part}</span>;
+  });
+}
 
 function formatBytes(bytes = 0) {
   if (!bytes || bytes < 1024) return `${bytes || 0} B`;
@@ -100,6 +152,14 @@ export function TeamChatPanel({
   const [downloadingId, setDownloadingId] = useState<string>("");
   const [createChannelOpen, setCreateChannelOpen] = useState(false);
   const [creatingChannel, setCreatingChannel] = useState(false);
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  const [emojiTab, setEmojiTab] = useState(0);
+  const [mentionState, setMentionState] = useState<{
+    query: string;
+    startIndex: number;
+    endIndex: number;
+  } | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
   const [channelForm, setChannelForm] = useState({
     clientId: "",
     name: "",
@@ -109,6 +169,8 @@ export function TeamChatPanel({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const emojiPopoverRef = useRef<HTMLDivElement | null>(null);
 
   const activeChannel = useMemo(
     () => channels.find((c) => c.id === activeChannelId) || channels[0] || null,
@@ -202,6 +264,127 @@ export function TeamChatPanel({
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages.length, activeChannelId]);
 
+  useEffect(() => {
+    if (!emojiOpen) return;
+    const onDocDown = (ev: MouseEvent) => {
+      if (emojiPopoverRef.current && !emojiPopoverRef.current.contains(ev.target as Node)) {
+        setEmojiOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocDown);
+    return () => document.removeEventListener("mousedown", onDocDown);
+  }, [emojiOpen]);
+
+  const allTagCandidates = useMemo(() => {
+    const channelMemberIds = new Set(
+      (activeChannel?.members || []).map((m: any) => String(m.id || m._id || ""))
+    );
+    const list = teamUsers
+      .filter((u) => String(u.id) !== String(user?.id))
+      .map((u) => ({
+        id: String(u.id),
+        name: String(u.name || "").trim(),
+        subtitle: u.jobTitle || (u.role === "super_admin" || u.role === "admin" ? "Admin" : "Member"),
+        inChannel: channelMemberIds.has(String(u.id)),
+      }))
+      .filter((u) => u.name)
+      .sort((a, b) => Number(b.inChannel) - Number(a.inChannel) || a.name.localeCompare(b.name));
+
+    if (activeChannel?.type !== "dm") {
+      list.push({
+        id: "everyone",
+        name: "everyone",
+        subtitle: "Notify all channel members",
+        inChannel: true,
+      });
+    }
+    return list;
+  }, [teamUsers, activeChannel?.members, activeChannel?.type, user?.id]);
+
+  const filteredMentionCandidates = useMemo(() => {
+    if (!mentionState) return [];
+    const q = mentionState.query.trim().toLowerCase();
+    if (!q) return allTagCandidates;
+    return allTagCandidates.filter(
+      (c) => c.name.toLowerCase().includes(q) || String(c.subtitle || "").toLowerCase().includes(q)
+    );
+  }, [mentionState, allTagCandidates]);
+
+  function updateMentionTrigger(value: string, cursorPos: number) {
+    const beforeCursor = value.slice(0, cursorPos);
+    const match = beforeCursor.match(/(^|\s)@([^@\n]{0,28})$/);
+    if (!match) {
+      setMentionState(null);
+      return;
+    }
+    const query = match[2] || "";
+    const atIndex = cursorPos - query.length - 1;
+    const qLower = query.trim().toLowerCase();
+    const hasMatches =
+      !qLower ||
+      allTagCandidates.some(
+        (c) => c.name.toLowerCase().includes(qLower) || String(c.subtitle || "").toLowerCase().includes(qLower)
+      );
+    if (!hasMatches) {
+      setMentionState(null);
+      return;
+    }
+    setMentionState({ query, startIndex: atIndex, endIndex: cursorPos });
+    setMentionIndex(0);
+  }
+
+  function insertMention(tagName: string) {
+    if (!mentionState) return;
+    const before = draft.slice(0, mentionState.startIndex);
+    const after = draft.slice(mentionState.endIndex);
+    const insertion = `@${tagName} `;
+    const nextValue = `${before}${insertion}${after}`;
+    const nextCursor = before.length + insertion.length;
+    setDraft(nextValue);
+    setMentionState(null);
+    requestAnimationFrame(() => {
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+        textareaRef.current.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  }
+
+  function insertEmoji(emoji: string) {
+    const el = textareaRef.current;
+    const start = el?.selectionStart ?? draft.length;
+    const end = el?.selectionEnd ?? draft.length;
+    const nextValue = `${draft.slice(0, start)}${emoji}${draft.slice(end)}`;
+    const nextCursor = start + emoji.length;
+    setDraft(nextValue);
+    requestAnimationFrame(() => {
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+        textareaRef.current.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  }
+
+  function openMentionManually() {
+    const el = textareaRef.current;
+    const start = el?.selectionStart ?? draft.length;
+    const end = el?.selectionEnd ?? draft.length;
+    const prevChar = start > 0 ? draft[start - 1] : "";
+    const prefix = prevChar && !/\s/.test(prevChar) ? " @" : "@";
+    const nextValue = `${draft.slice(0, start)}${prefix}${draft.slice(end)}`;
+    const nextCursor = start + prefix.length;
+    setEmojiOpen(false);
+    setDraft(nextValue);
+    setMentionState({ query: "", startIndex: nextCursor - 1, endIndex: nextCursor });
+    setMentionIndex(0);
+    requestAnimationFrame(() => {
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+        textareaRef.current.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  }
+
   function addFiles(list: FileList | File[]) {
     const incoming = Array.from(list || []);
     if (incoming.length === 0) return;
@@ -225,6 +408,8 @@ export function TeamChatPanel({
       }
       setDraft("");
       setPendingFiles([]);
+      setEmojiOpen(false);
+      setMentionState(null);
       if (res?.message) onAppendMessage(res.message);
       setSending(false);
       void onRefresh();
@@ -1061,7 +1246,7 @@ export function TeamChatPanel({
 
                     {m.text && (
                       <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed">
-                        {m.text}
+                        {renderMessageWithMentions(m.text, isMine, teamUsers)}
                       </div>
                     )}
 
@@ -1107,8 +1292,99 @@ export function TeamChatPanel({
           </div>
         )}
 
-        {/* COMPOSER WITH IMAGE, VIDEO & FILE UPLOAD */}
-        <form onSubmit={handleSend} className="p-3 border-t border-slate-200 bg-white flex items-end gap-1.5 shrink-0">
+        {/* COMPOSER WITH @MENTION TAGS, EMOJI PICKER, IMAGE, VIDEO & FILE UPLOAD */}
+        <form
+          onSubmit={handleSend}
+          className="relative p-3 border-t border-slate-200 bg-white flex items-end gap-1.5 shrink-0"
+        >
+          {/* @Mention Autocomplete Dropdown */}
+          {mentionState && filteredMentionCandidates.length > 0 && (
+            <div className="absolute bottom-full left-3 right-3 mb-2 z-30 rounded-xl bg-white border border-slate-200 shadow-2xl overflow-hidden max-h-52 flex flex-col">
+              <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-100 text-[10px] font-bold uppercase tracking-wider text-slate-500 flex items-center justify-between">
+                <span>Tag team member</span>
+                <span className="text-slate-400 font-normal">↑↓ Navigate • Enter to select</span>
+              </div>
+              <div className="overflow-y-auto divide-y divide-slate-100">
+                {filteredMentionCandidates.map((c, idx) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      insertMention(c.name);
+                    }}
+                    className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 text-xs transition-colors ${
+                      idx === mentionIndex ? "bg-indigo-50 text-indigo-950" : "hover:bg-slate-50 text-slate-800"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="h-6 w-6 rounded-full bg-indigo-600 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                        {c.id === "everyone" ? "@" : c.name.slice(0, 2).toUpperCase()}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="font-semibold truncate">@{c.name}</div>
+                        {c.subtitle && (
+                          <div className="text-[10px] text-slate-500 truncate">{c.subtitle}</div>
+                        )}
+                      </div>
+                    </div>
+                    {c.inChannel && c.id !== "everyone" && (
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[9px] font-semibold shrink-0">
+                        In channel
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Emoji Picker Popover */}
+          {emojiOpen && (
+            <div
+              ref={emojiPopoverRef}
+              className="absolute bottom-full left-3 mb-2 z-30 w-72 max-w-[calc(100vw-2rem)] rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden"
+            >
+              <div className="px-2.5 py-2 bg-slate-50 border-b border-slate-100 flex items-center justify-between gap-1">
+                <div className="flex items-center gap-1">
+                  {EMOJI_GROUPS.map((g, i) => (
+                    <button
+                      key={g.label}
+                      type="button"
+                      onClick={() => setEmojiTab(i)}
+                      className={`px-2 py-1 rounded-lg text-[10px] font-bold transition-colors ${
+                        emojiTab === i
+                          ? "bg-indigo-600 text-white"
+                          : "text-slate-600 hover:bg-slate-200/70"
+                      }`}
+                    >
+                      {g.label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEmojiOpen(false)}
+                  className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-200/60"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="p-2.5 grid grid-cols-8 gap-1">
+                {EMOJI_GROUPS[emojiTab].emojis.map((em) => (
+                  <button
+                    key={em}
+                    type="button"
+                    onClick={() => insertEmoji(em)}
+                    className="h-8 w-8 rounded-lg hover:bg-indigo-50 flex items-center justify-center text-lg transition-transform hover:scale-110"
+                  >
+                    {em}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           <input
             ref={fileInputRef}
             type="file"
@@ -1130,11 +1406,75 @@ export function TeamChatPanel({
             <ImagePlus className="h-3.5 w-3.5 text-emerald-600 hidden sm:inline" />
           </button>
 
+          <button
+            type="button"
+            onClick={openMentionManually}
+            className="h-9 px-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 inline-flex items-center justify-center shrink-0"
+            title="Tag someone (@mention)"
+          >
+            <AtSign className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={() => {
+              setMentionState(null);
+              setEmojiOpen((v) => !v);
+            }}
+            className={`h-9 px-2 rounded-xl border inline-flex items-center justify-center shrink-0 transition-colors ${
+              emojiOpen
+                ? "border-indigo-400 bg-indigo-50 text-indigo-700"
+                : "border-slate-200 bg-slate-50 hover:bg-amber-50 text-slate-700 hover:text-amber-600"
+            }`}
+            title="Add Emoji"
+          >
+            <Smile className="h-4 w-4" />
+          </button>
+
           <textarea
+            ref={textareaRef}
             rows={1}
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => {
+              const val = e.target.value;
+              setDraft(val);
+              updateMentionTrigger(val, e.target.selectionStart ?? val.length);
+            }}
+            onClick={(e) => {
+              const el = e.currentTarget;
+              updateMentionTrigger(el.value, el.selectionStart ?? el.value.length);
+            }}
             onKeyDown={(e) => {
+              if (mentionState && filteredMentionCandidates.length > 0) {
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setMentionIndex((i) => (i + 1) % filteredMentionCandidates.length);
+                  return;
+                }
+                if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setMentionIndex(
+                    (i) => (i - 1 + filteredMentionCandidates.length) % filteredMentionCandidates.length
+                  );
+                  return;
+                }
+                if (e.key === "Enter" || e.key === "Tab") {
+                  e.preventDefault();
+                  const chosen = filteredMentionCandidates[mentionIndex] || filteredMentionCandidates[0];
+                  if (chosen) insertMention(chosen.name);
+                  return;
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setMentionState(null);
+                  return;
+                }
+              }
+              if (e.key === "Escape" && emojiOpen) {
+                setEmojiOpen(false);
+                return;
+              }
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 handleSend();
@@ -1142,8 +1482,8 @@ export function TeamChatPanel({
             }}
             placeholder={
               activeChannel
-                ? `Message ${activeChannel.type === "dm" ? activeChannel.name : `#${activeChannel.slug || activeChannel.name}`} or attach media...`
-                : "Write message or attach file..."
+                ? `Message ${activeChannel.type === "dm" ? activeChannel.name : `#${activeChannel.slug || activeChannel.name}`} (@ to tag, emoji)...`
+                : "Write message, @ to tag, or attach file..."
             }
             className="flex-1 min-w-0 resize-none px-3 py-2 text-xs border border-slate-200 rounded-xl bg-slate-50 focus:bg-white focus:outline-none focus:border-indigo-400 max-h-24"
           />

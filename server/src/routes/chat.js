@@ -456,24 +456,51 @@ async function publishChannelMessage({ channel, actorUser, text = "", taskId = "
 
   const otherMembers = recipients.filter((u) => String(u._id) !== String(actorUser.id));
   if (otherMembers.length > 0) {
-    const notifTitle =
-      channel.type === "dm"
-        ? `Message from ${actorUser.name}`
-        : channel.type === "project"
-        ? `#${channel.slug} (${channel.clientName || channel.name}) — ${actorUser.name}`
-        : `#${channel.slug} — ${actorUser.name}`;
+    const lowerText = cleanText.toLowerCase();
+    const tagAll = lowerText.includes("@everyone") || lowerText.includes("@channel");
+    const mentionedUsers = tagAll
+      ? otherMembers
+      : otherMembers.filter((u) => {
+          const uname = String(u.name || "").trim().toLowerCase();
+          return uname && lowerText.includes(`@${uname}`);
+        });
+    const mentionedIds = new Set(mentionedUsers.map((u) => String(u._id)));
+    const regularUsers = otherMembers.filter((u) => !mentionedIds.has(String(u._id)));
 
-    await createAndPushNotifications({
-      recipientUsers: otherMembers,
-      actor: actorUser,
-      type: channel.type === "dm" ? "dm_message" : "channel_message",
-      title: notifTitle,
-      message: summary.slice(0, 180),
-      clientId: channel.clientId || "",
-      projectName: channel.clientName || "",
-      taskId: String(taskId || ""),
-      channelId: channel.id,
-    });
+    if (mentionedUsers.length > 0 && channel.type !== "dm") {
+      await createAndPushNotifications({
+        recipientUsers: mentionedUsers,
+        actor: actorUser,
+        type: "channel_message",
+        title: `${actorUser.name} tagged you in #${channel.slug}`,
+        message: summary.slice(0, 180),
+        clientId: channel.clientId || "",
+        projectName: channel.clientName || "",
+        taskId: String(taskId || ""),
+        channelId: channel.id,
+      });
+    }
+
+    if (regularUsers.length > 0) {
+      const notifTitle =
+        channel.type === "dm"
+          ? `Message from ${actorUser.name}`
+          : channel.type === "project"
+          ? `#${channel.slug} (${channel.clientName || channel.name}) — ${actorUser.name}`
+          : `#${channel.slug} — ${actorUser.name}`;
+
+      await createAndPushNotifications({
+        recipientUsers: regularUsers,
+        actor: actorUser,
+        type: channel.type === "dm" ? "dm_message" : "channel_message",
+        title: notifTitle,
+        message: summary.slice(0, 180),
+        clientId: channel.clientId || "",
+        projectName: channel.clientName || "",
+        taskId: String(taskId || ""),
+        channelId: channel.id,
+      });
+    }
   }
 
   return formattedMsg;
