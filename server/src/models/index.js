@@ -82,6 +82,9 @@ const ClientFileSchema = new Schema(
     extractedText: { type: String, default: "" },
     structuredJson: { type: String, default: "" },
     rowCount: { type: Number, default: 0 },
+    cloudinaryUrl: { type: String, default: "" },
+    cloudinaryPublicId: { type: String, default: "" },
+    cloudinaryResourceType: { type: String, default: "" },
   },
   { timestamps: true }
 );
@@ -154,6 +157,8 @@ const PostSchema = new Schema(
     publishMode: { type: String, default: "auto" }, // auto | manual
     mediaUrl: { type: String, default: "" },
     mediaType: { type: String, default: "none" },
+    cloudinaryPublicId: { type: String, default: "" },
+    cloudinaryResourceType: { type: String, default: "" },
     scheduledDate: { type: String, required: true },
     scheduledTime: { type: String, default: "10:00" },
     scheduledAt: { type: String, required: true, index: true },
@@ -555,6 +560,8 @@ const ChatAttachmentSchema = new Schema(
     mimeType: { type: String, default: "" },
     kind: { type: String, default: "file" }, // image | video | audio | file
     sizeBytes: { type: Number, default: 0 },
+    cloudinaryPublicId: { type: String, default: "" },
+    cloudinaryResourceType: { type: String, default: "" },
   },
   { _id: false }
 );

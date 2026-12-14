@@ -49,6 +49,12 @@ import { formatPost } from "./posts.js";
 import { isAdminUser, canAccessClient, requireAdmin } from "../middleware/auth.js";
 import { getAiJob, runWithAiProgress } from "../services/aiProgress.js";
 import { createAndPushNotifications, resolveAssigneeUser } from "../services/realtime.js";
+import {
+  getCloudinaryConfig,
+  getCloudinaryUsage,
+  getGridFsStorageSummary,
+  migrateGridFsToCloudinary,
+} from "../services/cloudinaryStorage.js";
 
 export const workspaceRouter = Router();
 
@@ -908,6 +914,7 @@ workspaceRouter.get("/settings", requireAdmin, async (_req, res, next) => {
     const agencyConfig = agencyRow ? decryptJson(agencyRow.valueEncrypted) : {};
     const rawKeys = keysRow ? decryptJson(keysRow.valueEncrypted) : {};
 
+    const cloudinaryCfg = await getCloudinaryConfig();
     res.json({
       agencyConfig,
       apiKeysMasked: maskCredentialsObject(rawKeys),
@@ -917,6 +924,7 @@ workspaceRouter.get("/settings", requireAdmin, async (_req, res, next) => {
         grok: Boolean(rawKeys.xaiGrokApiKey),
         whatsapp: Boolean(rawKeys.whatsappToken && rawKeys.whatsappPhoneId),
         smtp: Boolean(rawKeys.smtpHost && rawKeys.smtpUser),
+        cloudinary: Boolean(cloudinaryCfg.configured),
       },
     });
   } catch (err) {
@@ -1667,5 +1675,37 @@ workspaceRouter.get("/ai/usage", async (req, res, next) => {
     res.json({ orchestration: orch, totalRuns: runs.length, byClient, byProvider: Object.values(byProvider) });
   } catch (err) {
     next(err);
+  }
+});
+
+// Cloudinary Cloud Storage Status, Live Usage & Zero-Loss Migration
+workspaceRouter.get("/storage/cloudinary/status", requireAdmin, async (_req, res, next) => {
+  try {
+    const [cfg, usage, gridfs] = await Promise.all([
+      getCloudinaryConfig(),
+      getCloudinaryUsage(),
+      getGridFsStorageSummary(),
+    ]);
+    res.json({
+      ok: true,
+      configured: cfg.configured,
+      cloudName: cfg.cloudName || "",
+      source: cfg.source,
+      usage,
+      gridfs,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+workspaceRouter.post("/storage/cloudinary/migrate", requireAdmin, async (req, res, next) => {
+  try {
+    const cleanGridFsAfter = Boolean(req.body?.cleanGridFsAfter);
+    const summary = await migrateGridFsToCloudinary({ cleanGridFsAfter });
+    const [usage, gridfs] = await Promise.all([getCloudinaryUsage(), getGridFsStorageSummary()]);
+    res.json({ ok: true, summary, usage, gridfs });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err?.message || "Cloudinary migration failed" });
   }
 });

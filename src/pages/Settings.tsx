@@ -2,7 +2,28 @@ import { useEffect, useState } from "react";
 import { Card, CardHeader, Badge, Button } from "../components/ui";
 import { platforms } from "../data/mockData";
 import { api } from "../lib/api";
-import { Key, Shield, Database, Save, Building2, Check, Plus, Pencil, Trash2, X } from "lucide-react";
+import {
+  Key,
+  Shield,
+  Database,
+  Save,
+  Building2,
+  Check,
+  Cloud,
+  Plus,
+  Pencil,
+  RefreshCw,
+  Trash2,
+  UploadCloud,
+  X,
+} from "lucide-react";
+
+function formatStorageBytes(bytes = 0) {
+  if (!bytes || bytes < 1024) return `${bytes || 0} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
 
 export function Settings() {
   const [agency, setAgency] = useState<any>({
@@ -18,18 +39,41 @@ export function Settings() {
   const [flags, setFlags] = useState<any>({});
   const [usage, setUsage] = useState<any>(null);
   const [teamMembers, setTeamMembers] = useState<any[]>([]);
+  const [cloudStatus, setCloudStatus] = useState<any>(null);
+  const [cloudLoading, setCloudLoading] = useState(false);
+  const [migratingCloud, setMigratingCloud] = useState(false);
+  const [cleanGridFsAfter, setCleanGridFsAfter] = useState(false);
+  const [migrationSummary, setMigrationSummary] = useState<any>(null);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
 
   const [memberModalOpen, setMemberModalOpen] = useState(false);
   const [editingMember, setEditingMember] = useState<any | null>(null);
   const [memberForm, setMemberForm] = useState({ name: "", role: "Social Media Executive", email: "" });
 
+  async function refreshCloudStatus() {
+    setCloudLoading(true);
+    try {
+      const st = await api.getCloudinaryStatus();
+      setCloudStatus(st);
+    } catch {
+      // ignore if endpoint unavailable
+    } finally {
+      setCloudLoading(false);
+    }
+  }
+
   async function loadSettings() {
-    const [res, teamRes, usageRes] = await Promise.all([api.getSettings(), api.getTeam(), api.getAiUsage().catch(() => null)]);
+    const [res, teamRes, usageRes, cloudRes] = await Promise.all([
+      api.getSettings(),
+      api.getTeam(),
+      api.getAiUsage().catch(() => null),
+      api.getCloudinaryStatus().catch(() => null),
+    ]);
     if (res.agencyConfig) setAgency((prev: any) => ({ ...prev, ...res.agencyConfig }));
     if (res.apiKeysMasked) setKeys(res.apiKeysMasked);
     if (res.configuredFlags) setFlags(res.configuredFlags);
     if (usageRes) setUsage(usageRes);
+    if (cloudRes) setCloudStatus(cloudRes);
     setTeamMembers(teamRes.teamMembers || []);
   }
 
@@ -45,8 +89,29 @@ export function Settings() {
   async function handleSaveKeys(e: React.FormEvent) {
     e.preventDefault();
     await api.saveApiKeys(keys);
-    setSavedMsg("Encrypted API keys saved to backend vault.");
+    setSavedMsg("Encrypted API keys & Cloudinary credentials saved to backend vault.");
     await loadSettings();
+  }
+
+  async function handleMigrateToCloudinary() {
+    setMigratingCloud(true);
+    setMigrationSummary(null);
+    try {
+      const res = await api.migrateToCloudinary(cleanGridFsAfter);
+      setMigrationSummary(res.summary);
+      if (res.usage || res.gridfs) {
+        setCloudStatus((prev: any) => ({
+          ...(prev || {}),
+          usage: res.usage ?? prev?.usage,
+          gridfs: res.gridfs ?? prev?.gridfs,
+        }));
+      }
+      setSavedMsg("Cloudinary migration completed cleanly without deleting active project data.");
+    } catch (err: any) {
+      setSavedMsg(err?.message || "Cloudinary migration failed.");
+    } finally {
+      setMigratingCloud(false);
+    }
   }
 
   function openAddMember() {
@@ -316,6 +381,47 @@ export function Settings() {
               className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg font-mono text-xs"
             />
           </div>
+          <div className="md:col-span-2 pt-3 mt-1 border-t border-slate-200">
+            <div className="text-xs font-bold text-slate-700 uppercase tracking-wide flex items-center justify-between mb-2">
+              <span className="inline-flex items-center gap-1.5">
+                <Cloud className="h-4 w-4 text-sky-600" />
+                Cloudinary Cloud Storage (Images, Videos & Chat Media)
+              </span>
+              <Badge color={flags.cloudinary ? "green" : "slate"}>
+                {flags.cloudinary ? "Connected" : "Not configured"}
+              </Badge>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div>
+                <label className="text-xs font-semibold text-slate-600">Cloud Name</label>
+                <input
+                  value={keys.cloudinaryCloudName || ""}
+                  onChange={(e) => setKeys({ ...keys, cloudinaryCloudName: e.target.value })}
+                  placeholder="e.g. pa37nwp9"
+                  className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg font-mono text-xs"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-600">Cloudinary API Key</label>
+                <input
+                  value={keys.cloudinaryApiKey || ""}
+                  onChange={(e) => setKeys({ ...keys, cloudinaryApiKey: e.target.value })}
+                  placeholder="8376..."
+                  className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg font-mono text-xs"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-600">Cloudinary API Secret</label>
+                <input
+                  type="password"
+                  value={keys.cloudinaryApiSecret || ""}
+                  onChange={(e) => setKeys({ ...keys, cloudinaryApiSecret: e.target.value })}
+                  placeholder="Secret..."
+                  className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg font-mono text-xs"
+                />
+              </div>
+            </div>
+          </div>
           <div className="md:col-span-2 flex justify-end">
             <button
               type="submit"
@@ -326,6 +432,84 @@ export function Settings() {
             </button>
           </div>
         </form>
+      </Card>
+
+      <Card>
+        <CardHeader
+          title="Cloudinary Storage & Zero-Loss Migration"
+          subtitle="Nayi chat images, videos, logos & AI media auto Cloudinary par jati hain; purani MongoDB files safely yahan se shift kar sakte hain"
+          action={
+            <Button size="sm" variant="secondary" icon={RefreshCw} onClick={refreshCloudStatus} disabled={cloudLoading}>
+              {cloudLoading ? "Checking..." : "Refresh Storage"}
+            </Button>
+          }
+        />
+        <div className="p-5 space-y-4 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+              <div className="text-[11px] font-bold uppercase text-slate-500">Cloudinary Quota</div>
+              {cloudStatus?.usage?.ok ? (
+                <div className="mt-1.5 space-y-1">
+                  <div className="text-sm font-bold text-slate-900">
+                    {cloudStatus.usage.creditsUsed} / {cloudStatus.usage.creditsLimit} Credits ({cloudStatus.usage.creditsUsedPct}%)
+                  </div>
+                  <div className="text-slate-600">
+                    Cloud: <span className="font-mono font-semibold">{cloudStatus.cloudName}</span> • Storage:{" "}
+                    {formatStorageBytes(cloudStatus.usage.storageBytes)}
+                  </div>
+                </div>
+              ) : (
+                <div className="mt-1.5 text-slate-500">
+                  {cloudStatus?.configured
+                    ? cloudStatus?.usage?.error || "Connected (refresh to view quota)"
+                    : "Upar Cloudinary Cloud Name, API Key aur API Secret save karein."}
+                </div>
+              )}
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+              <div className="text-[11px] font-bold uppercase text-slate-500">MongoDB GridFS Backup</div>
+              <div className="mt-1.5 space-y-1">
+                <div className="text-sm font-bold text-slate-900">
+                  {cloudStatus?.gridfs?.totalFiles ?? 0} files ({formatStorageBytes(cloudStatus?.gridfs?.totalBytes || 0)})
+                </div>
+                <div className="text-slate-600">
+                  Chat: {cloudStatus?.gridfs?.buckets?.chat_files?.count ?? 0} • Media:{" "}
+                  {cloudStatus?.gridfs?.buckets?.media_files?.count ?? 0} • Client:{" "}
+                  {cloudStatus?.gridfs?.buckets?.client_files?.count ?? 0}
+                </div>
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 flex flex-col justify-between gap-2">
+              <label className="inline-flex items-start gap-2 cursor-pointer text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={cleanGridFsAfter}
+                  onChange={(e) => setCleanGridFsAfter(e.target.checked)}
+                  className="mt-0.5"
+                />
+                <span>Migration succeed hone ke baad MongoDB GridFS duplicate copies delete karein (space free karne ke liye)</span>
+              </label>
+              <Button
+                size="sm"
+                icon={UploadCloud}
+                onClick={handleMigrateToCloudinary}
+                disabled={migratingCloud || !cloudStatus?.configured}
+              >
+                {migratingCloud ? "Migrating Safely..." : "Move Old MongoDB Files → Cloudinary"}
+              </Button>
+            </div>
+          </div>
+
+          {migrationSummary && (
+            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900">
+              Migrated — Chat Files: <b>{migrationSummary.migratedChatFiles}</b>, Post Media:{" "}
+              <b>{migrationSummary.migratedPostMedia}</b>, Client Files: <b>{migrationSummary.migratedClientFiles}</b>,
+              Freed GridFS: <b>{migrationSummary.freedGridFsEntries}</b>, Failed: <b>{migrationSummary.failed}</b>
+            </div>
+          )}
+        </div>
       </Card>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

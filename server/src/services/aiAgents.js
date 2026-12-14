@@ -25,6 +25,7 @@ import { dispatchPostPublish } from "./publishers/index.js";
 import { sendCalendarApprovalEmail } from "./notifications.js";
 import { reportAiStep, finishAiStep, setAiTotalSteps } from "./aiProgress.js";
 import { saveFileToGridFs } from "./gridfsBackup.js";
+import { uploadToCloudinary } from "./cloudinaryStorage.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const GENERATED_IMAGES_DIR = path.resolve(__dirname, "../../data/generated-images");
@@ -513,6 +514,10 @@ async function resolveMediaBuffer(mediaUrl) {
     if (cf?.filePath && fs.existsSync(cf.filePath)) {
       return fs.readFileSync(cf.filePath);
     }
+    if (cf?.cloudinaryUrl) {
+      const res = await fetch(cf.cloudinaryUrl);
+      if (res.ok) return Buffer.from(await res.arrayBuffer());
+    }
   }
   const genMatch = cleanUrl.match(/\/api\/media\/generated\/([^/?#]+)/i);
   if (genMatch) {
@@ -974,10 +979,19 @@ async function saveGeneratedPng({ rawPngBuffer, client, logoContext = {}, fallba
   const filename = `${safeKey}.png`;
   const outPath = path.join(GENERATED_IMAGES_DIR, filename);
   fs.writeFileSync(outPath, finalPng);
-  await saveFileToGridFs("media_files", filename, outPath, { mimeType: "image/png" });
+  const cloudUp = await uploadToCloudinary({
+    localPath: outPath,
+    folder: "big-leap-os/ai",
+    publicId: `ai_${safeKey}`,
+    mimeType: "image/png",
+    originalName: filename,
+  });
+  if (!cloudUp.ok) {
+    await saveFileToGridFs("media_files", filename, outPath, { mimeType: "image/png" });
+  }
   return {
     filename,
-    mediaUrl: `${publicBase}/api/media/generated/${filename}`,
+    mediaUrl: cloudUp.ok && cloudUp.secureUrl ? cloudUp.secureUrl : `${publicBase}/api/media/generated/${filename}`,
     logoChoice: logoChoice || { buffer: null, variant: "", label: "" },
     chosenCorner: cornerStats.chosenCorner,
   };
@@ -1601,13 +1615,23 @@ export async function runReelVideoGenerate({
             const filename = `${post.id}-reel-${Date.now().toString().slice(-5)}.mp4`;
             const outPath = path.join(GENERATED_IMAGES_DIR, filename);
             fs.writeFileSync(outPath, vidBuf);
-            await saveFileToGridFs("media_files", filename, outPath, {
-              postId: post.id,
-              clientId: post.clientId,
+            const cloudUp = await uploadToCloudinary({
+              localPath: outPath,
+              folder: "big-leap-os/ai",
+              publicId: `reel_${post.id}_${Date.now().toString().slice(-5)}`,
               mimeType: "video/mp4",
+              originalName: filename,
             });
+            if (!cloudUp.ok) {
+              await saveFileToGridFs("media_files", filename, outPath, {
+                postId: post.id,
+                clientId: post.clientId,
+                mimeType: "video/mp4",
+              });
+            }
             const publicBase = (process.env.PUBLIC_BASE_URL || "").replace(/\/$/, "");
-            const mediaUrl = `${publicBase}/api/media/generated/${filename}`;
+            const mediaUrl =
+              cloudUp.ok && cloudUp.secureUrl ? cloudUp.secureUrl : `${publicBase}/api/media/generated/${filename}`;
             post.mediaUrl = mediaUrl;
             post.mediaType = "video";
             post.version = (post.version || 1) + 1;

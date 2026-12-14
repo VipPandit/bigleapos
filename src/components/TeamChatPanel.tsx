@@ -1519,9 +1519,12 @@ export function TeamChatPanel({
                       <div className="space-y-2">
                         {atts.map((att: any) => {
                           const srcUrl = withAuthToken(att.url);
-                          const dlUrl = `${srcUrl}${srcUrl.includes("?") ? "&" : "?"}download=1&name=${encodeURIComponent(
-                            att.originalName || "file"
-                          )}`;
+                          const isExternalUrl = /^https?:\/\//i.test(String(att.url || ""));
+                          const dlUrl = isExternalUrl
+                            ? String(att.url)
+                            : `${srcUrl}${srcUrl.includes("?") ? "&" : "?"}download=1&name=${encodeURIComponent(
+                                att.originalName || "file"
+                              )}`;
                           const isBroken = Boolean(brokenMediaIds[att.id]);
                           if (att.kind === "image") {
                             return (

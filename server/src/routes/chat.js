@@ -20,6 +20,7 @@ import {
   ensureFileOnDiskFromGridFs,
   saveFileToGridFs,
 } from "../services/gridfsBackup.js";
+import { deleteFromCloudinary, uploadToCloudinary } from "../services/cloudinaryStorage.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const CHAT_UPLOADS_DIR = path.resolve(__dirname, "../../data/chat_uploads");
@@ -416,6 +417,14 @@ chatRouter.delete("/channels/:id", async (req, res, next) => {
     if (!isAdminUser(req.user) && String(ch.createdById) !== String(req.user.id)) {
       return res.status(403).json({ error: "Only Admin or channel creator can delete this channel" });
     }
+    const oldMsgs = await ChatMessage.find({ channelId: ch.id }, { attachments: 1 }).lean();
+    for (const m of oldMsgs) {
+      for (const att of m.attachments || []) {
+        if (att?.cloudinaryPublicId) {
+          void deleteFromCloudinary(att.cloudinaryPublicId, att.cloudinaryResourceType || "image");
+        }
+      }
+    }
     await ChatChannel.deleteOne({ id: ch.id });
     await ChatMessage.deleteMany({ channelId: ch.id });
     await deleteGridFsFiles("chat_files", { "metadata.channelId": ch.id });
@@ -748,26 +757,49 @@ chatRouter.post("/channels/:id/upload", uploadChatFiles.array("files", 10), asyn
       return res.status(400).json({ error: "Please attach at least one file or enter a message" });
     }
 
-    // Persist every uploaded file to MongoDB GridFS backup so Render restarts/redeploys never lose chat media
-    await Promise.all(
-      files.map((f) =>
-        saveFileToGridFs("chat_files", f.filename, f.path, {
-          channelId: ch.id,
-          originalName: f.originalname || f.filename,
+    // Upload to Cloudinary first (fallback cleanly to MongoDB GridFS if unconfigured or unavailable)
+    const attachments = await Promise.all(
+      files.map(async (f) => {
+        const up = await uploadToCloudinary({
+          localPath: f.path,
+          folder: "big-leap-os/chat",
+          publicId: `chat_${f.filename}`,
           mimeType: f.mimetype || "application/octet-stream",
-        })
-      )
-    );
+          originalName: f.originalname || f.filename,
+        });
 
-    const attachments = files.map((f) => ({
-      id: `att-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
-      originalName: f.originalname || f.filename,
-      storedName: f.filename,
-      url: `/api/chat/files/${encodeURIComponent(f.filename)}`,
-      mimeType: f.mimetype || "application/octet-stream",
-      kind: detectAttachmentKind(f.mimetype, f.originalname),
-      sizeBytes: Number(f.size) || 0,
-    }));
+        let finalUrl = `/api/chat/files/${encodeURIComponent(f.filename)}`;
+        let cloudId = "";
+        let cloudType = "";
+
+        if (up.ok && up.secureUrl) {
+          finalUrl = up.secureUrl;
+          cloudId = up.publicId || "";
+          cloudType = up.resourceType || "";
+          try {
+            if (f.path && fs.existsSync(f.path)) fs.unlinkSync(f.path);
+          } catch {}
+        } else {
+          await saveFileToGridFs("chat_files", f.filename, f.path, {
+            channelId: ch.id,
+            originalName: f.originalname || f.filename,
+            mimeType: f.mimetype || "application/octet-stream",
+          });
+        }
+
+        return {
+          id: `att-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
+          originalName: f.originalname || f.filename,
+          storedName: f.filename,
+          url: finalUrl,
+          mimeType: f.mimetype || "application/octet-stream",
+          kind: detectAttachmentKind(f.mimetype, f.originalname),
+          sizeBytes: Number(f.size) || 0,
+          cloudinaryPublicId: cloudId,
+          cloudinaryResourceType: cloudType,
+        };
+      })
+    );
 
     let parsedReply = null;
     if (req.body?.replyTo) {

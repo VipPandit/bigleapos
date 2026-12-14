@@ -27,8 +27,13 @@ export function setAuthToken(token: string) {
 
 export function withAuthToken(url: string): string {
   const full = apiUrl(url);
+  if (!full) return full;
+  // Never append internal JWT token to external CDN URLs (e.g. Cloudinary)
+  if (/^https?:\/\//i.test(url) && (!API_BASE || !full.startsWith(API_BASE))) {
+    return full;
+  }
   const token = getAuthToken();
-  if (!token || !full) return full;
+  if (!token) return full;
   const sep = full.includes("?") ? "&" : "?";
   return `${full}${sep}token=${encodeURIComponent(token)}`;
 }
@@ -407,6 +412,12 @@ export const api = {
   getSettings: () => apiFetch<any>("/api/settings"),
   saveAgencySettings: (body: any) => apiFetch("/api/settings/agency", { method: "PUT", body: JSON.stringify(body) }),
   saveApiKeys: (body: any) => apiFetch("/api/settings/keys", { method: "PUT", body: JSON.stringify(body) }),
+  getCloudinaryStatus: () => apiFetch<any>("/api/storage/cloudinary/status"),
+  migrateToCloudinary: (cleanGridFsAfter = false) =>
+    apiFetch<any>("/api/storage/cloudinary/migrate", {
+      method: "POST",
+      body: JSON.stringify({ cleanGridFsAfter }),
+    }),
 
   generateStandaloneImage: (body: { clientId: string; prompt: string; platform?: string; title?: string }) =>
     aiApiFetch<{ mediaUrl: string; live: boolean; latencyMs?: number }>(

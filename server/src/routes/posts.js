@@ -6,6 +6,7 @@ import { toUtcIso } from "../seed.js";
 import { dispatchPostPublish } from "../services/publishers/index.js";
 import { GENERATED_IMAGES_DIR, runSelectiveRegenerate } from "../services/aiAgents.js";
 import { saveFileToGridFs } from "../services/gridfsBackup.js";
+import { uploadToCloudinary } from "../services/cloudinaryStorage.js";
 import { runWithAiProgress } from "../services/aiProgress.js";
 import { sendApprovalReminder } from "../services/notifications.js";
 import { runSchedulerTick } from "../services/scheduler.js";
@@ -610,15 +611,29 @@ postsRouter.post("/:id/upload-media", uploadPostMedia.single("file"), async (req
     if (!post) return res.status(404).json({ error: "Post not found" });
     if (!req.file) return res.status(400).json({ error: "Media file (.mp4, .webm, .mov, .png, .jpg) is required" });
 
-    await saveFileToGridFs("media_files", req.file.filename, req.file.path, {
-      postId: post.id,
-      clientId: post.clientId,
-      originalName: req.file.originalname || req.file.filename,
+    const up = await uploadToCloudinary({
+      localPath: req.file.path,
+      folder: "big-leap-os/media",
+      publicId: `media_${req.file.filename}`,
       mimeType: req.file.mimetype || "application/octet-stream",
+      originalName: req.file.originalname || req.file.filename,
     });
 
     const publicBase = (process.env.PUBLIC_BASE_URL || "").replace(/\/$/, "");
-    const mediaUrl = `${publicBase}/api/media/generated/${req.file.filename}`;
+    let mediaUrl = `${publicBase}/api/media/generated/${req.file.filename}`;
+    if (up.ok && up.secureUrl) {
+      mediaUrl = up.secureUrl;
+      post.cloudinaryPublicId = up.publicId || "";
+      post.cloudinaryResourceType = up.resourceType || "";
+    } else {
+      await saveFileToGridFs("media_files", req.file.filename, req.file.path, {
+        postId: post.id,
+        clientId: post.clientId,
+        originalName: req.file.originalname || req.file.filename,
+        mimeType: req.file.mimetype || "application/octet-stream",
+      });
+    }
+
     const isVideo =
       (req.file.mimetype || "").startsWith("video/") || /\.(mp4|webm|mov|m4v)$/i.test(req.file.originalname || "");
 
@@ -663,15 +678,29 @@ postsRouter.post("/:id/upload-media", uploadPostMedia.single("file"), async (req
     if (!post) return res.status(404).json({ error: "Post not found" });
     if (!req.file) return res.status(400).json({ error: "Media file (.mp4, .webm, .mov, .png, .jpg) is required" });
 
-    await saveFileToGridFs("media_files", req.file.filename, req.file.path, {
-      postId: post.id,
-      clientId: post.clientId,
-      originalName: req.file.originalname || req.file.filename,
+    const up = await uploadToCloudinary({
+      localPath: req.file.path,
+      folder: "big-leap-os/media",
+      publicId: `media_${req.file.filename}`,
       mimeType: req.file.mimetype || "application/octet-stream",
+      originalName: req.file.originalname || req.file.filename,
     });
 
     const publicBase = (process.env.PUBLIC_BASE_URL || "").replace(/\/$/, "");
-    const mediaUrl = `${publicBase}/api/media/generated/${req.file.filename}`;
+    let mediaUrl = `${publicBase}/api/media/generated/${req.file.filename}`;
+    if (up.ok && up.secureUrl) {
+      mediaUrl = up.secureUrl;
+      post.cloudinaryPublicId = up.publicId || "";
+      post.cloudinaryResourceType = up.resourceType || "";
+    } else {
+      await saveFileToGridFs("media_files", req.file.filename, req.file.path, {
+        postId: post.id,
+        clientId: post.clientId,
+        originalName: req.file.originalname || req.file.filename,
+        mimeType: req.file.mimetype || "application/octet-stream",
+      });
+    }
+
     const isVideo =
       (req.file.mimetype || "").startsWith("video/") || /\.(mp4|webm|mov|m4v)$/i.test(req.file.originalname || "");
 
@@ -761,15 +790,29 @@ postsRouter.post("/:id/upload-media", uploadPostMedia.single("file"), async (req
     if (!post) return res.status(404).json({ error: "Post not found" });
     if (!req.file) return res.status(400).json({ error: "Media file (.mp4, .webm, .mov, .png, .jpg) is required" });
 
-    await saveFileToGridFs("media_files", req.file.filename, req.file.path, {
-      postId: post.id,
-      clientId: post.clientId,
-      originalName: req.file.originalname || req.file.filename,
+    const up = await uploadToCloudinary({
+      localPath: req.file.path,
+      folder: "big-leap-os/media",
+      publicId: `media_${req.file.filename}`,
       mimeType: req.file.mimetype || "application/octet-stream",
+      originalName: req.file.originalname || req.file.filename,
     });
 
     const publicBase = (process.env.PUBLIC_BASE_URL || "").replace(/\/$/, "");
-    const mediaUrl = `${publicBase}/api/media/generated/${req.file.filename}`;
+    let mediaUrl = `${publicBase}/api/media/generated/${req.file.filename}`;
+    if (up.ok && up.secureUrl) {
+      mediaUrl = up.secureUrl;
+      post.cloudinaryPublicId = up.publicId || "";
+      post.cloudinaryResourceType = up.resourceType || "";
+    } else {
+      await saveFileToGridFs("media_files", req.file.filename, req.file.path, {
+        postId: post.id,
+        clientId: post.clientId,
+        originalName: req.file.originalname || req.file.filename,
+        mimeType: req.file.mimetype || "application/octet-stream",
+      });
+    }
+
     const isVideo =
       (req.file.mimetype || "").startsWith("video/") || /\.(mp4|webm|mov|m4v)$/i.test(req.file.originalname || "");
 
@@ -830,15 +873,29 @@ postsRouter.post("/:id/upload-media", uploadPostMedia.single("file"), async (req
     if (!post) return res.status(404).json({ error: "Post not found" });
     if (!req.file) return res.status(400).json({ error: "Media file (.mp4, .webm, .mov, .png, .jpg) is required" });
 
-    await saveFileToGridFs("media_files", req.file.filename, req.file.path, {
-      postId: post.id,
-      clientId: post.clientId,
-      originalName: req.file.originalname || req.file.filename,
+    const up = await uploadToCloudinary({
+      localPath: req.file.path,
+      folder: "big-leap-os/media",
+      publicId: `media_${req.file.filename}`,
       mimeType: req.file.mimetype || "application/octet-stream",
+      originalName: req.file.originalname || req.file.filename,
     });
 
     const publicBase = (process.env.PUBLIC_BASE_URL || "").replace(/\/$/, "");
-    const mediaUrl = `${publicBase}/api/media/generated/${req.file.filename}`;
+    let mediaUrl = `${publicBase}/api/media/generated/${req.file.filename}`;
+    if (up.ok && up.secureUrl) {
+      mediaUrl = up.secureUrl;
+      post.cloudinaryPublicId = up.publicId || "";
+      post.cloudinaryResourceType = up.resourceType || "";
+    } else {
+      await saveFileToGridFs("media_files", req.file.filename, req.file.path, {
+        postId: post.id,
+        clientId: post.clientId,
+        originalName: req.file.originalname || req.file.filename,
+        mimeType: req.file.mimetype || "application/octet-stream",
+      });
+    }
+
     const isVideo =
       (req.file.mimetype || "").startsWith("video/") || /\.(mp4|webm|mov|m4v)$/i.test(req.file.originalname || "");
 

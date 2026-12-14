@@ -29,6 +29,7 @@ import {
   ensureFileOnDiskFromGridFs,
   saveFileToGridFs,
 } from "../services/gridfsBackup.js";
+import { deleteFromCloudinary, uploadToCloudinary } from "../services/cloudinaryStorage.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const UPLOADS_ROOT = path.resolve(__dirname, "../../data/uploads");
@@ -518,12 +519,21 @@ clientsRouter.post("/:id/files", upload.array("files", 10), async (req, res, nex
     let extractedFactsCount = 0;
 
     for (const f of uploadedFiles) {
-      await saveFileToGridFs("client_files", `${client.id}/${f.filename}`, f.path, {
-        clientId: client.id,
-        originalName: f.originalname,
-        mimeType: f.mimetype || "",
-      });
       const parsed = await parseClientFile({ filePath: f.path, originalName: f.originalname });
+      const up = await uploadToCloudinary({
+        localPath: f.path,
+        folder: `big-leap-os/clients/${client.id}`,
+        publicId: `client_${f.filename}`,
+        mimeType: f.mimetype || "application/octet-stream",
+        originalName: f.originalname || f.filename,
+      });
+      if (!up.ok) {
+        await saveFileToGridFs("client_files", `${client.id}/${f.filename}`, f.path, {
+          clientId: client.id,
+          originalName: f.originalname,
+          mimeType: f.mimetype || "",
+        });
+      }
       const created = await ClientFile.create({
         clientId: client.id,
         folder,
@@ -536,6 +546,9 @@ clientsRouter.post("/:id/files", upload.array("files", 10), async (req, res, nex
         extractedText: parsed.extractedText,
         structuredJson: parsed.structuredJson,
         rowCount: parsed.rowCount,
+        cloudinaryUrl: up.ok ? up.secureUrl : "",
+        cloudinaryPublicId: up.ok ? up.publicId : "",
+        cloudinaryResourceType: up.ok ? up.resourceType : "",
       });
       saved.push(formatClientFile(created));
 
@@ -596,15 +609,25 @@ clientsRouter.post("/:id/logos", upload.array("files", 5), async (req, res, next
 
     for (let i = 0; i < uploadedFiles.length; i++) {
       const f = uploadedFiles[i];
-      await saveFileToGridFs("client_files", `${client.id}/${f.filename}`, f.path, {
-        clientId: client.id,
-        originalName: f.originalname,
-        mimeType: f.mimetype || "image/png",
-      });
       const ext = path.extname(f.originalname || "").toLowerCase();
       const isImage = (f.mimetype || "").startsWith("image/") || [".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif"].includes(ext);
       if (!isImage) {
         return res.status(400).json({ error: `Invalid logo file "${f.originalname}". Please upload PNG, JPG, WEBP, or SVG.` });
+      }
+
+      const up = await uploadToCloudinary({
+        localPath: f.path,
+        folder: `big-leap-os/clients/${client.id}`,
+        publicId: `logo_${f.filename}`,
+        mimeType: f.mimetype || "image/png",
+        originalName: f.originalname || f.filename,
+      });
+      if (!up.ok) {
+        await saveFileToGridFs("client_files", `${client.id}/${f.filename}`, f.path, {
+          clientId: client.id,
+          originalName: f.originalname,
+          mimeType: f.mimetype || "image/png",
+        });
       }
 
       const parsed = await parseClientFile({ filePath: f.path, originalName: f.originalname });
@@ -620,10 +643,13 @@ clientsRouter.post("/:id/logos", upload.array("files", 5), async (req, res, next
         extractedText: "",
         structuredJson: "",
         rowCount: 0,
+        cloudinaryUrl: up.ok ? up.secureUrl : "",
+        cloudinaryPublicId: up.ok ? up.publicId : "",
+        cloudinaryResourceType: up.ok ? up.resourceType : "",
       });
 
       const fileId = String(createdFile._id);
-      const viewUrl = `/api/clients/${client.id}/files/${fileId}/download?inline=1`;
+      const viewUrl = up.ok && up.secureUrl ? up.secureUrl : `/api/clients/${client.id}/files/${fileId}/download?inline=1`;
       const meta = Array.isArray(variantsMeta) ? variantsMeta[i] || {} : {};
       const variant = normalizeLogoVariant(meta.variant, f.originalname);
       const label = String(meta.label || "").trim() || LOGO_VARIANT_LABELS[variant] || "Brand Logo";
@@ -824,12 +850,21 @@ clientsRouter.post("/:id/import-sheet", upload.single("file"), async (req, res) 
     if (!client) return res.status(404).json({ error: "Client not found" });
     if (!req.file) return res.status(400).json({ error: "Please attach an .xlsx, .xls, or .csv sheet" });
 
-    await saveFileToGridFs("client_files", `${client.id}/${req.file.filename}`, req.file.path, {
-      clientId: client.id,
-      originalName: req.file.originalname,
-      mimeType: req.file.mimetype || "",
-    });
     const parsed = await parseClientFile({ filePath: req.file.path, originalName: req.file.originalname });
+    const up = await uploadToCloudinary({
+      localPath: req.file.path,
+      folder: `big-leap-os/clients/${client.id}`,
+      publicId: `sheet_${req.file.filename}`,
+      mimeType: req.file.mimetype || "application/octet-stream",
+      originalName: req.file.originalname || req.file.filename,
+    });
+    if (!up.ok) {
+      await saveFileToGridFs("client_files", `${client.id}/${req.file.filename}`, req.file.path, {
+        clientId: client.id,
+        originalName: req.file.originalname,
+        mimeType: req.file.mimetype || "",
+      });
+    }
     await ClientFile.create({
       clientId: client.id,
       folder: "05 Monthly Calendars",
@@ -842,6 +877,9 @@ clientsRouter.post("/:id/import-sheet", upload.single("file"), async (req, res) 
       extractedText: parsed.extractedText,
       structuredJson: parsed.structuredJson,
       rowCount: parsed.rowCount,
+      cloudinaryUrl: up.ok ? up.secureUrl : "",
+      cloudinaryPublicId: up.ok ? up.publicId : "",
+      cloudinaryResourceType: up.ok ? up.resourceType : "",
     });
 
     const result = await importSheetPosts(client, req.file.path, req.body?.timezone || "Asia/Kolkata");
@@ -882,6 +920,9 @@ clientsRouter.get("/:id/files/:fileId/download", async (req, res, next) => {
         : path.join(UPLOADS_ROOT, req.params.id, row.storedName);
     const exists = await ensureFileOnDiskFromGridFs("client_files", `${req.params.id}/${row.storedName}`, targetPath);
     if (!exists) {
+      if (row.cloudinaryUrl) {
+        return res.redirect(row.cloudinaryUrl);
+      }
       return res.status(404).json({ error: "File not found" });
     }
     if (req.query.inline === "1") {
@@ -901,6 +942,9 @@ clientsRouter.delete("/:id/files/:fileId", async (req, res, next) => {
 
     if (row.filePath && fs.existsSync(row.filePath)) {
       fs.unlinkSync(row.filePath);
+    }
+    if (row.cloudinaryPublicId) {
+      await deleteFromCloudinary(row.cloudinaryPublicId, row.cloudinaryResourceType || "image");
     }
     await deleteGridFsFiles("client_files", { filename: `${req.params.id}/${row.storedName}` });
     await ClientFile.deleteOne({ _id: row._id });
