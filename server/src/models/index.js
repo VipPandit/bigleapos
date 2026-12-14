@@ -576,6 +576,15 @@ const ChatReplySchema = new Schema(
   { _id: false }
 );
 
+const ChatReactionSchema = new Schema(
+  {
+    emoji: { type: String, required: true },
+    userId: { type: String, required: true },
+    userName: { type: String, default: "" },
+  },
+  { _id: false }
+);
+
 const ChatMessageSchema = new Schema(
   {
     id: { type: String, required: true, unique: true, index: true },
@@ -589,6 +598,7 @@ const ChatMessageSchema = new Schema(
     replyTo: { type: ChatReplySchema, default: null },
     editedAt: { type: String, default: "" },
     seenBy: { type: [String], default: [] },
+    reactions: { type: [ChatReactionSchema], default: [] },
     attachments: { type: [ChatAttachmentSchema], default: [] },
   },
   { timestamps: true }

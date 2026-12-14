@@ -36,6 +36,8 @@ import {
   X,
 } from "lucide-react";
 
+const QUICK_REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏", "🔥"];
+
 const EMOJI_GROUPS: { label: string; emojis: string[] }[] = [
   {
     label: "Popular",
@@ -180,6 +182,7 @@ export function TeamChatPanel({
   } | null>(null);
   const [editingMsg, setEditingMsg] = useState<{ id: string; text: string } | null>(null);
   const [highlightedMsgId, setHighlightedMsgId] = useState("");
+  const [reactPickerMsgId, setReactPickerMsgId] = useState("");
   const [mentionState, setMentionState] = useState<{
     query: string;
     startIndex: number;
@@ -418,7 +421,25 @@ export function TeamChatPanel({
     setEditingMsg(null);
     setMentionState(null);
     setCallMenuOpen(false);
+    setReactPickerMsgId("");
   }, [activeChannelId]);
+
+  useEffect(() => {
+    if (!reactPickerMsgId) return;
+    const onDocDown = () => setReactPickerMsgId("");
+    document.addEventListener("mousedown", onDocDown);
+    return () => document.removeEventListener("mousedown", onDocDown);
+  }, [reactPickerMsgId]);
+
+  async function handleReactToMessage(messageId: string, emoji: string) {
+    setReactPickerMsgId("");
+    try {
+      const res = await api.reactToChatMessage(messageId, emoji);
+      if (res?.message) onUpdateMessage?.(res.message);
+    } catch (err: any) {
+      setChatError(err?.message || "Reaction update failed");
+    }
+  }
 
   useEffect(() => {
     if (!callMenuOpen) return;
@@ -1444,16 +1465,27 @@ export function TeamChatPanel({
                   ref={(el) => {
                     messageElRefs.current[m.id] = el;
                   }}
-                  className={`group flex w-full min-w-0 items-end gap-1.5 ${
+                  className={`group relative flex w-full min-w-0 items-end gap-1.5 ${
                     isMine ? "justify-end" : "justify-start"
                   }`}
                 >
-                  {/* Quick Message Actions (Reply / Edit) beside bubble */}
+                  {/* Quick Message Actions (React / Reply / Edit) beside bubble */}
                   <div
-                    className={`flex items-center gap-0.5 shrink-0 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 focus-within:opacity-100 transition-opacity ${
-                      isMine ? "order-first" : "order-last"
-                    }`}
+                    className={`flex items-center gap-0.5 shrink-0 transition-opacity ${
+                      reactPickerMsgId === m.id
+                        ? "opacity-100"
+                        : "opacity-70 sm:opacity-0 sm:group-hover:opacity-100 focus-within:opacity-100"
+                    } ${isMine ? "order-first" : "order-last"}`}
                   >
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onClick={() => setReactPickerMsgId((prev) => (prev === m.id ? "" : m.id))}
+                      className="p-1 rounded-full bg-white border border-slate-200 text-slate-500 hover:text-amber-600 hover:border-amber-300 shadow-xs"
+                      title="React to this message"
+                    >
+                      <Smile className="h-3 w-3" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => startReply(m)}
@@ -1473,6 +1505,35 @@ export function TeamChatPanel({
                       </button>
                     )}
                   </div>
+
+                  {reactPickerMsgId === m.id && (
+                    <div
+                      onMouseDown={(e) => e.stopPropagation()}
+                      className={`absolute bottom-full mb-1.5 z-30 flex items-center gap-1 px-2 py-1 rounded-full bg-white border border-slate-200 shadow-xl ${
+                        isMine ? "right-1" : "left-1"
+                      }`}
+                    >
+                      {QUICK_REACTIONS.map((em) => {
+                        const iReacted =
+                          Array.isArray(m.reactions) &&
+                          m.reactions.some(
+                            (r: any) => String(r.userId) === String(user?.id) && r.emoji === em
+                          );
+                        return (
+                          <button
+                            key={em}
+                            type="button"
+                            onClick={() => void handleReactToMessage(m.id, em)}
+                            className={`h-7 w-7 rounded-full flex items-center justify-center text-base transition-transform hover:scale-125 ${
+                              iReacted ? "bg-emerald-100 ring-1 ring-emerald-400" : "hover:bg-slate-100"
+                            }`}
+                          >
+                            {em}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
 
                   <div
                     className={`max-w-[80%] min-w-0 rounded-2xl px-3.5 py-2.5 text-xs shadow-xs space-y-2 transition-all ${
@@ -1677,6 +1738,48 @@ export function TeamChatPanel({
                         </span>
                       )}
                     </div>
+
+                    {/* WhatsApp-Style Emoji Reaction Pills */}
+                    {Array.isArray(m.reactions) && m.reactions.length > 0 && (() => {
+                      type ReactionGroup = { emoji: string; count: number; names: string[]; mine: boolean };
+                      const grouped = new Map<string, ReactionGroup>();
+                      for (const r of m.reactions) {
+                        const em = String(r?.emoji || "");
+                        if (!em) continue;
+                        const entry: ReactionGroup = grouped.get(em) || {
+                          emoji: em,
+                          count: 0,
+                          names: [],
+                          mine: false,
+                        };
+                        entry.count += 1;
+                        if (r.userName) entry.names.push(String(r.userName));
+                        if (String(r.userId) === String(user?.id)) entry.mine = true;
+                        grouped.set(em, entry);
+                      }
+                      const list = Array.from(grouped.values());
+                      if (list.length === 0) return null;
+                      return (
+                        <div className="flex flex-wrap gap-1 pt-0.5">
+                          {list.map((g) => (
+                            <button
+                              key={g.emoji}
+                              type="button"
+                              onClick={() => void handleReactToMessage(m.id, g.emoji)}
+                              title={`${g.emoji} ${g.names.join(", ")} (click to toggle)`}
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[11px] border transition-colors ${
+                                g.mine
+                                  ? "bg-emerald-100 border-emerald-400 text-emerald-950 font-semibold"
+                                  : "bg-white/90 border-slate-200 text-slate-700 hover:bg-slate-50"
+                              }`}
+                            >
+                              <span>{g.emoji}</span>
+                              {g.count > 1 && <span className="text-[10px] font-bold">{g.count}</span>}
+                            </button>
+                          ))}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
               );

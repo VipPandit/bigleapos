@@ -80,6 +80,7 @@ function formatMessage(m) {
     replyTo: m.replyTo?.messageId ? m.replyTo : null,
     editedAt: m.editedAt || "",
     seenBy: Array.isArray(m.seenBy) ? m.seenBy.map(String) : [],
+    reactions: Array.isArray(m.reactions) ? m.reactions : [],
     attachments: Array.isArray(m.attachments) ? m.attachments : [],
     createdAt: m.createdAt || new Date().toISOString(),
   };
@@ -675,6 +676,54 @@ chatRouter.patch("/messages/:id", async (req, res, next) => {
     const recipients = await getChannelMemberUsers(ch);
     const recipientIds = recipients.map((u) => String(u._id));
 
+    pushToUsers(recipientIds, "chat_message_updated", {
+      channelId: ch.id,
+      message: formattedMsg,
+    });
+
+    res.json({ ok: true, message: formattedMsg });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Toggle / set WhatsApp-style emoji reaction on any message
+chatRouter.post("/messages/:id/react", async (req, res, next) => {
+  try {
+    const emoji = String(req.body?.emoji || "").trim().slice(0, 16);
+    if (!emoji) return res.status(400).json({ error: "Emoji is required" });
+
+    const msg = await ChatMessage.findOne({ id: req.params.id });
+    if (!msg) return res.status(404).json({ error: "Message not found" });
+    const ch = await ChatChannel.findOne({ id: msg.channelId });
+    if (!ch || !(await canUserAccessChannel(req.user, ch))) {
+      return res.status(403).json({ error: "Access denied" });
+    }
+
+    const uid = String(req.user.id);
+    const list = Array.isArray(msg.reactions)
+      ? msg.reactions.map((r) => ({
+          emoji: String(r.emoji || ""),
+          userId: String(r.userId || ""),
+          userName: String(r.userName || "Team"),
+        }))
+      : [];
+    const existingIdx = list.findIndex((r) => String(r.userId) === uid);
+
+    if (existingIdx !== -1 && list[existingIdx].emoji === emoji) {
+      list.splice(existingIdx, 1);
+    } else if (existingIdx !== -1) {
+      list[existingIdx] = { emoji, userId: uid, userName: req.user.name || "Team" };
+    } else {
+      list.push({ emoji, userId: uid, userName: req.user.name || "Team" });
+    }
+
+    msg.reactions = list;
+    await msg.save();
+
+    const formattedMsg = formatMessage(msg);
+    const recipients = await getChannelMemberUsers(ch);
+    const recipientIds = recipients.map((u) => String(u._id));
     pushToUsers(recipientIds, "chat_message_updated", {
       channelId: ch.id,
       message: formattedMsg,

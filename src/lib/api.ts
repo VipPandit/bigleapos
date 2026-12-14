@@ -643,6 +643,11 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ text }),
     }),
+  reactToChatMessage: (messageId: string, emoji: string) =>
+    apiFetch<{ ok: boolean; message: any }>(`/api/chat/messages/${messageId}/react`, {
+      method: "POST",
+      body: JSON.stringify({ emoji }),
+    }),
   markChannelSeen: (channelId: string) =>
     apiFetch<{ ok: boolean }>(`/api/chat/channels/${channelId}/seen`, { method: "POST" }),
   sendCallSignal: (body: {
