@@ -246,7 +246,9 @@ export function ChatProvider({
     seenNotifIdsRef.current.add(notif.id);
     saveSeenIds(seenNotifIdsRef.current);
 
-    playNotificationSound();
+    const isTaskAlert = ["task_assigned", "task_updated", "project_added"].includes(notif.type);
+    const isMention = typeof notif.title === "string" && notif.title.toLowerCase().includes("tagged you");
+    playNotificationSound(isTaskAlert ? "task" : isMention ? "mention" : "message");
 
     setLivePopups((prev) => [notif, ...prev.filter((x) => x.id !== notif.id)].slice(0, 4));
     setTimeout(() => {
@@ -272,7 +274,7 @@ export function ChatProvider({
     setSoundMutedState(next);
     if (!next) {
       unlockNotificationAudio();
-      playNotificationSound();
+      playNotificationSound("message");
     }
   }
 
@@ -285,7 +287,7 @@ export function ChatProvider({
 
   function testChromeNotification() {
     unlockNotificationAudio();
-    playNotificationSound();
+    playNotificationSound("task");
     const testNotif = {
       id: `test-${Date.now()}`,
       type: "chat_message",
