@@ -569,12 +569,21 @@ export function Settings() {
           </div>
 
           {migrationSummary && (
-            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900">
-              Migrated — Chat Files: <b>{migrationSummary.migratedChatFiles}</b>, Post Media:{" "}
-              <b>{migrationSummary.migratedPostMedia}</b>, History Versions:{" "}
-              <b>{migrationSummary.migratedContentVersions ?? 0}</b>, Client Files:{" "}
-              <b>{migrationSummary.migratedClientFiles}</b>, Freed MongoDB GridFS:{" "}
-              <b>{migrationSummary.freedGridFsEntries}</b>, Failed: <b>{migrationSummary.failed}</b>
+            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 space-y-1.5">
+              <div>
+                Migrated — Chat Files: <b>{migrationSummary.migratedChatFiles}</b>, Post Media:{" "}
+                <b>{migrationSummary.migratedPostMedia}</b>, History Versions:{" "}
+                <b>{migrationSummary.migratedContentVersions ?? 0}</b>, Client Files:{" "}
+                <b>{migrationSummary.migratedClientFiles}</b>, Freed MongoDB GridFS:{" "}
+                <b>{migrationSummary.freedGridFsEntries}</b>, Failed: <b>{migrationSummary.failed}</b>
+              </div>
+              {Array.isArray(migrationSummary.errors) && migrationSummary.errors.length > 0 && (
+                <div className="text-[11px] text-rose-700 font-mono bg-rose-50 border border-rose-200 rounded p-2">
+                  {migrationSummary.errors.slice(0, 5).map((e: string, idx: number) => (
+                    <div key={idx}>{e}</div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>

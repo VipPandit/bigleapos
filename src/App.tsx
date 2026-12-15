@@ -211,6 +211,7 @@ export default function App() {
                 }}
                 onGoToProjects={() => setPage("clients")}
                 onOpenProjectManagement={openProjectManagement}
+                onOpenSettings={() => setPage("settings")}
               />
             )}
             {activePage === "clients" && (

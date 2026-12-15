@@ -1,7 +1,13 @@
 import { useEffect, useState } from "react";
 import { Card, CardHeader, Badge, ProgressBar, PlatformIcon } from "../components/ui";
 import { api } from "../lib/api";
-import { Users, FileText, Send, Clock, ArrowRight, Sparkles, Image as ImageIcon, Calendar, FolderKanban } from "lucide-react";
+import { Users, FileText, Send, Clock, ArrowRight, Sparkles, Image as ImageIcon, Calendar, FolderKanban, Database, UploadCloud, AlertTriangle, RefreshCw } from "lucide-react";
+
+function formatMb(bytes = 0) {
+  if (!bytes || bytes < 1024) return `${bytes || 0} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 const QUICK_STEPS = [
   { step: "1", title: "Brand & Logo", desc: "Upload logo, colors & files", icon: Sparkles },
@@ -16,18 +22,60 @@ export function Dashboard({
   onOpenProject,
   onGoToProjects,
   onOpenProjectManagement,
+  onOpenSettings,
 }: {
   user?: any;
   onOpenProject?: (clientId: string) => void;
   onGoToProjects?: () => void;
   onOpenProjectManagement?: () => void;
+  onOpenSettings?: () => void;
 }) {
   const [data, setData] = useState<any>(null);
+  const [cloudStatus, setCloudStatus] = useState<any>(null);
+  const [migratingCloud, setMigratingCloud] = useState(false);
+  const [migrationMsg, setMigrationMsg] = useState<string | null>(null);
   const isAdmin = user?.role === "super_admin" || user?.role === "admin";
+
+  async function refreshStorage() {
+    if (!isAdmin) return;
+    try {
+      const st = await api.getCloudinaryStatus();
+      setCloudStatus(st);
+    } catch {}
+  }
 
   useEffect(() => {
     api.getDashboard().then(setData).catch(() => {});
-  }, []);
+    if (isAdmin) {
+      refreshStorage();
+    }
+  }, [isAdmin]);
+
+  async function handleQuickMigrate() {
+    setMigratingCloud(true);
+    setMigrationMsg(null);
+    try {
+      const res = await api.migrateToCloudinary(true);
+      setCloudStatus((prev: any) => ({
+        ...(prev || {}),
+        usage: res.usage ?? prev?.usage,
+        gridfs: res.gridfs ?? prev?.gridfs,
+        mongoStats: res.mongoStats ?? prev?.mongoStats,
+      }));
+      const s = res.summary || {};
+      setMigrationMsg(
+        `Done: Chat ${s.migratedChatFiles || 0}, Media ${s.migratedPostMedia || 0}, History ${
+          s.migratedContentVersions || 0
+        }, Client ${s.migratedClientFiles || 0} moved • Freed GridFS: ${s.freedGridFsEntries || 0} • Failed: ${
+          s.failed || 0
+        }${Array.isArray(s.errors) && s.errors.length ? ` (${s.errors[0]})` : ""}`
+      );
+    } catch (err: any) {
+      setMigrationMsg(err?.message || "Cloudinary migration failed.");
+    } finally {
+      setMigratingCloud(false);
+    }
+  }
 
   const stats = data?.stats || {
     activeClients: 0,
@@ -104,6 +152,94 @@ export function Dashboard({
           })}
         </div>
       </Card>
+
+      {/* Admin MongoDB -> Cloudinary Storage Alert (shown only when keys missing or GridFS/usage high) */}
+      {isAdmin &&
+        cloudStatus &&
+        (!cloudStatus.configured ||
+          (cloudStatus.gridfs?.totalFiles || 0) > 0 ||
+          (cloudStatus.mongoStats?.mediaGridFsBytes || 0) > 512 * 1024 ||
+          (cloudStatus.mongoStats?.usedPct || 0) > 50 ||
+          Boolean(migrationMsg)) && (
+          <Card className="p-4 border-amber-300 bg-amber-50/70">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-1 min-w-[260px]">
+                <div className="flex items-center gap-2 text-sm font-bold text-amber-950">
+                  {!cloudStatus.configured ? (
+                    <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0" />
+                  ) : (
+                    <Database className="h-4 w-4 text-amber-700 shrink-0" />
+                  )}
+                  <span>
+                    {!cloudStatus.configured
+                      ? "Cloudinary Live Server Par Connected Nahi Hai — Media Abhi MongoDB Me Save Hai"
+                      : `MongoDB Atlas: ${formatMb(cloudStatus.mongoStats?.totalUsedBytes || 0)} / 512 MB (${
+                          cloudStatus.mongoStats?.usedPct ?? 0
+                        }%)`}
+                  </span>
+                </div>
+                <div className="text-xs text-amber-900">
+                  {!cloudStatus.configured ? (
+                    <span>
+                      Settings → Cloudinary me apna Cloud Name, API Key aur API Secret Save karein; Save karte hi purana
+                      saara media ({formatMb(cloudStatus.mongoStats?.mediaGridFsBytes || cloudStatus.gridfs?.totalBytes || 0)})
+                      bina kisi data loss ke Cloudinary par shift ho jayega.
+                    </span>
+                  ) : (
+                    <span>
+                      MongoDB GridFS Media: <b>{cloudStatus.gridfs?.totalFiles ?? 0} files</b> (
+                      <b>{formatMb(cloudStatus.mongoStats?.mediaGridFsBytes || cloudStatus.gridfs?.totalBytes || 0)}</b>) •
+                      Text Collections: <b>{formatMb(cloudStatus.mongoStats?.textAndAppBytes || 0)}</b>
+                      {Array.isArray(cloudStatus.mongoStats?.topCollections) &&
+                        cloudStatus.mongoStats.topCollections.length > 0 && (
+                          <span>
+                            {" "}
+                            • Top:{" "}
+                            {cloudStatus.mongoStats.topCollections
+                              .slice(0, 3)
+                              .map((c: any) => `${c.name} (${formatMb(c.dataBytes)})`)
+                              .join(", ")}
+                          </span>
+                        )}
+                    </span>
+                  )}
+                </div>
+                {migrationMsg && <div className="text-xs font-semibold text-emerald-900 pt-1">{migrationMsg}</div>}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={refreshStorage}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-amber-300 bg-white text-amber-900 text-xs font-semibold hover:bg-amber-100 cursor-pointer"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Refresh
+                </button>
+                {!cloudStatus.configured ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpenSettings?.()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 cursor-pointer"
+                  >
+                    Open Cloudinary Settings
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleQuickMigrate}
+                    disabled={migratingCloud}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
+                  >
+                    <UploadCloud className="h-3.5 w-3.5" />
+                    {migratingCloud ? "Moving to Cloudinary..." : "Move Old Media → Cloudinary Now"}
+                  </button>
+                )}
+              </div>
+            </div>
+          </Card>
+        )}
 
       {/* Clean 4 Key Numbers */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
