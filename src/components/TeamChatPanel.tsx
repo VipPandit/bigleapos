@@ -98,19 +98,6 @@ function formatBytes(bytes = 0) {
 
 const INDIA_TIMEZONE = "Asia/Kolkata";
 
-function getIndiaDateKey(ms: number) {
-  try {
-    return new Intl.DateTimeFormat("en-CA", {
-      timeZone: INDIA_TIMEZONE,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    }).format(new Date(ms));
-  } catch {
-    return new Date(ms).toISOString().slice(0, 10);
-  }
-}
-
 function formatIndiaTime(ms: number) {
   try {
     return new Intl.DateTimeFormat("en-IN", {
@@ -131,60 +118,15 @@ function formatTime(iso?: string) {
   return formatIndiaTime(ms);
 }
 
-function formatWhatsAppPresence(
-  online?: boolean,
-  lastSeenAt?: string,
-  nowMs = Date.now()
-): { isOnline: boolean; label: string; shortLabel: string } {
+function formatWhatsAppPresence(online?: boolean): {
+  isOnline: boolean;
+  label: string;
+  shortLabel: string;
+} {
   if (online) {
     return { isOnline: true, label: "Online", shortLabel: "Online" };
   }
-  if (!lastSeenAt) {
-    return { isOnline: false, label: "Offline", shortLabel: "Offline" };
-  }
-  const seenMs = new Date(lastSeenAt).getTime();
-  if (!Number.isFinite(seenMs)) {
-    return { isOnline: false, label: "Offline", shortLabel: "Offline" };
-  }
-  const diffSec = Math.max(0, Math.floor((nowMs - seenMs) / 1000));
-  if (diffSec < 60) {
-    return { isOnline: false, label: "last seen just now", shortLabel: "just now" };
-  }
-  if (diffSec < 3600) {
-    const mins = Math.floor(diffSec / 60);
-    return { isOnline: false, label: `last seen ${mins}m ago`, shortLabel: `${mins}m ago` };
-  }
-
-  const timeStr = formatIndiaTime(seenMs);
-  const seenDayKey = getIndiaDateKey(seenMs);
-  const todayDayKey = getIndiaDateKey(nowMs);
-  const yesterdayDayKey = getIndiaDateKey(nowMs - 86400000);
-
-  if (seenDayKey === todayDayKey) {
-    const hrs = Math.max(1, Math.floor(diffSec / 3600));
-    return {
-      isOnline: false,
-      label: `last seen today at ${timeStr} (${hrs}h ago)`,
-      shortLabel: timeStr,
-    };
-  }
-  if (seenDayKey === yesterdayDayKey) {
-    return {
-      isOnline: false,
-      label: `last seen yesterday at ${timeStr}`,
-      shortLabel: `yesterday ${timeStr}`,
-    };
-  }
-  const dateStr = new Intl.DateTimeFormat("en-IN", {
-    timeZone: INDIA_TIMEZONE,
-    day: "numeric",
-    month: "short",
-  }).format(new Date(seenMs));
-  return {
-    isOnline: false,
-    label: `last seen ${dateStr} at ${timeStr}`,
-    shortLabel: `${dateStr}, ${timeStr}`,
-  };
+  return { isOnline: false, label: "Offline", shortLabel: "Offline" };
 }
 
 export function TeamChatPanel({
@@ -272,7 +214,6 @@ export function TeamChatPanel({
   const [forwardChannelIds, setForwardChannelIds] = useState<string[]>([]);
   const [forwardUserIds, setForwardUserIds] = useState<string[]>([]);
   const [forwardingBusy, setForwardingBusy] = useState(false);
-  const [nowMs, setNowMs] = useState(() => Date.now());
   const [mentionState, setMentionState] = useState<{
     query: string;
     startIndex: number;
@@ -298,11 +239,6 @@ export function TeamChatPanel({
     [channels, activeChannelId]
   );
 
-  useEffect(() => {
-    const id = window.setInterval(() => setNowMs(Date.now()), 30000);
-    return () => window.clearInterval(id);
-  }, []);
-
   const activeDmPeer = useMemo(() => {
     if (!activeChannel || activeChannel.type !== "dm") return null;
     const memberOther = Array.isArray(activeChannel.members)
@@ -316,8 +252,8 @@ export function TeamChatPanel({
 
   const activeDmPresence = useMemo(() => {
     if (!activeDmPeer) return null;
-    return formatWhatsAppPresence(Boolean(activeDmPeer.online), activeDmPeer.lastSeenAt, nowMs);
-  }, [activeDmPeer, nowMs]);
+    return formatWhatsAppPresence(Boolean(activeDmPeer.online));
+  }, [activeDmPeer]);
 
   const activeChannelOnlineCount = useMemo(() => {
     const members = Array.isArray(activeChannel?.members) && activeChannel.members.length > 0
@@ -1061,7 +997,7 @@ export function TeamChatPanel({
                 {sortedDmUsers.map(({ userObj: u, existingDm }) => {
                   const active = existingDm && activeChannel?.id === existingDm.id;
                   const unread = Number(existingDm?.unreadCount) || 0;
-                  const presence = formatWhatsAppPresence(Boolean(u.online), u.lastSeenAt, nowMs);
+                  const presence = formatWhatsAppPresence(Boolean(u.online));
                   return (
                     <button
                       key={u.id}
@@ -1250,7 +1186,7 @@ export function TeamChatPanel({
                       {teamUsers
                         .filter((u) => String(u.id) !== String(user?.id))
                         .map((u) => {
-                          const presence = formatWhatsAppPresence(Boolean(u.online), u.lastSeenAt, nowMs);
+                          const presence = formatWhatsAppPresence(Boolean(u.online));
                           return (
                           <div key={u.id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
                             <div className="min-w-0">
@@ -1471,7 +1407,7 @@ export function TeamChatPanel({
                 <span className="text-slate-400 font-semibold shrink-0">DM:</span>
                 {sortedDmUsers.map(({ userObj: u, existingDm }) => {
                   const unread = Number(existingDm?.unreadCount) || 0;
-                  const presence = formatWhatsAppPresence(Boolean(u.online), u.lastSeenAt, nowMs);
+                  const presence = formatWhatsAppPresence(Boolean(u.online));
                   return (
                     <button
                       key={u.id}
