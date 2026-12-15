@@ -32,6 +32,7 @@ export function EmbeddedTeamChat() {
     refreshBootstrap,
     appendMessage,
     updateMessage,
+    removeMessage,
     startCall,
     initialCreateProject,
     clearInitialCreateProject,
@@ -64,6 +65,7 @@ export function EmbeddedTeamChat() {
         onRefresh={refreshBootstrap}
         onAppendMessage={appendMessage}
         onUpdateMessage={updateMessage}
+        onDeleteMessage={removeMessage}
         onStartCall={startCall}
         initialCreateProject={initialCreateProject}
         onClearInitialCreateProject={clearInitialCreateProject}
@@ -96,6 +98,7 @@ export function TeamChatWidget() {
     refreshBootstrap,
     appendMessage,
     updateMessage,
+    removeMessage,
     startCall,
     livePopups,
     dismissPopup,
@@ -253,6 +256,7 @@ export function TeamChatWidget() {
                 onRefresh={refreshBootstrap}
                 onAppendMessage={appendMessage}
                 onUpdateMessage={updateMessage}
+                onDeleteMessage={removeMessage}
                 onStartCall={startCall}
                 onModeChange={setMode}
                 initialCreateProject={initialCreateProject}

@@ -97,6 +97,7 @@ interface ChatContextValue {
   refreshBootstrap: () => Promise<void>;
   appendMessage: (msg: any) => void;
   updateMessage: (msg: any) => void;
+  removeMessage: (channelId: string, messageId: string) => void;
   unreadNotifications: any[];
   livePopups: any[];
   dismissPopup: (id: string) => void;
@@ -941,6 +942,20 @@ export function ChatProvider({
     });
   }
 
+  function removeMessage(channelId: string, messageId: string) {
+    if (!messageId) return;
+    const cid = channelId || activeChannelRef.current;
+    if (!cid) return;
+    setMessagesByChannel((prev) => {
+      const existing = prev[cid];
+      if (!existing) return prev;
+      return {
+        ...prev,
+        [cid]: existing.filter((m) => m.id !== messageId),
+      };
+    });
+  }
+
   function appendMessage(msg: any) {
     if (!msg?.id) return;
     const cid = msg.channelId || activeChannelRef.current;
@@ -1130,6 +1145,26 @@ export function ChatProvider({
           }
         } catch {}
       });
+      es.addEventListener("chat_message_deleted", (ev: MessageEvent) => {
+        try {
+          const payload = JSON.parse(ev.data);
+          if (payload?.messageId && payload?.channelId) {
+            removeMessage(payload.channelId, payload.messageId);
+            setChannels((prev) =>
+              prev.map((c) =>
+                c.id === payload.channelId
+                  ? {
+                      ...c,
+                      lastMessageAt: payload.lastMessageAt ?? c.lastMessageAt,
+                      lastMessageText: payload.lastMessageText ?? c.lastMessageText,
+                      lastSenderName: payload.lastSenderName ?? c.lastSenderName,
+                    }
+                  : c
+              )
+            );
+          }
+        } catch {}
+      });
       es.addEventListener("chat_seen", (ev: MessageEvent) => {
         try {
           const payload = JSON.parse(ev.data);
@@ -1297,6 +1332,7 @@ export function ChatProvider({
         refreshBootstrap,
         appendMessage,
         updateMessage,
+        removeMessage,
         unreadNotifications,
         livePopups,
         dismissPopup: (id: string) => setLivePopups((prev) => prev.filter((x) => x.id !== id)),

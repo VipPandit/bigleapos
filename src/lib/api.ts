@@ -643,6 +643,11 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ text }),
     }),
+  deleteChatMessage: (messageId: string) =>
+    apiFetch<{ ok: boolean; deleted: boolean; id: string; channelId: string }>(
+      `/api/chat/messages/${messageId}`,
+      { method: "DELETE" }
+    ),
   reactToChatMessage: (messageId: string, emoji: string) =>
     apiFetch<{ ok: boolean; message: any }>(`/api/chat/messages/${messageId}/react`, {
       method: "POST",

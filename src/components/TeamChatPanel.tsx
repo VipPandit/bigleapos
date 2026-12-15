@@ -149,6 +149,7 @@ export function TeamChatPanel({
   onRefresh,
   onAppendMessage,
   onUpdateMessage,
+  onDeleteMessage,
   onStartCall,
   onModeChange,
   initialCreateProject,
@@ -173,6 +174,7 @@ export function TeamChatPanel({
   onRefresh: () => Promise<void> | void;
   onAppendMessage: (msg: any) => void;
   onUpdateMessage?: (msg: any) => void;
+  onDeleteMessage?: (channelId: string, messageId: string) => void;
   onStartCall?: (opts: {
     targetUserIds: string[];
     title: string;
@@ -531,6 +533,29 @@ export function TeamChatPanel({
       if (res?.message) onUpdateMessage?.(res.message);
     } catch (err: any) {
       setChatError(err?.message || "Reaction update failed");
+    }
+  }
+
+  async function handleDeleteMessage(m: any) {
+    if (!m?.id) return;
+    if (!window.confirm("Delete this message?")) return;
+    setChatError("");
+    try {
+      await api.deleteChatMessage(m.id);
+      if (editingMsg?.id === m.id) {
+        setEditingMsg(null);
+        setDraft("");
+      }
+      if (replyingTo?.messageId === m.id) {
+        setReplyingTo(null);
+      }
+      if (forwardingMsg?.id === m.id) {
+        setForwardingMsg(null);
+      }
+      onDeleteMessage?.(m.channelId || activeChannel?.id || "", m.id);
+      void onRefresh();
+    } catch (err: any) {
+      setChatError(err?.message || "Could not delete message");
     }
   }
 
@@ -1649,6 +1674,16 @@ export function TeamChatPanel({
                         title="Edit message"
                       >
                         <Pencil className="h-3 w-3" />
+                      </button>
+                    )}
+                    {(isMine || isAdmin) && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteMessage(m)}
+                        className="p-1 rounded-full bg-white border border-slate-200 text-slate-500 hover:text-red-600 hover:border-red-300 shadow-xs"
+                        title="Delete message"
+                      >
+                        <Trash2 className="h-3 w-3" />
                       </button>
                     )}
                   </div>
