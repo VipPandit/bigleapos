@@ -70,10 +70,36 @@ function renderMessageWithMentions(text: string, isMine: boolean, usersList: any
       ].sort((a, b) => b.length - a.length)
     )
   );
-  const patternParts = [...knownNames.map((n) => `@${escapeRegExp(n)}`), "@[a-zA-Z0-9_.-]+"];
+  const patternParts = [
+    "https?:\\/\\/[^\\s<>\"']+",
+    "www\\.[^\\s<>\"']+",
+    ...knownNames.map((n) => `@${escapeRegExp(n)}`),
+    "@[a-zA-Z0-9_.-]+",
+  ];
   const regex = new RegExp(`(${patternParts.join("|")})`, "gi");
   const parts = text.split(regex);
   return parts.map((part, idx) => {
+    if (!part) return null;
+    if (/^(https?:\/\/|www\.)/i.test(part)) {
+      const trailingMatch = part.match(/([.,!?;:)\]]+)$/);
+      const cleanUrl = trailingMatch ? part.slice(0, -trailingMatch[1].length) : part;
+      const trailing = trailingMatch ? trailingMatch[1] : "";
+      const href = /^https?:\/\//i.test(cleanUrl) ? cleanUrl : `https://${cleanUrl}`;
+      return (
+        <span key={idx}>
+          <a
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            className="text-sky-700 hover:text-sky-900 underline decoration-sky-600/70 font-medium break-all"
+          >
+            {cleanUrl}
+          </a>
+          {trailing}
+        </span>
+      );
+    }
     if (part.startsWith("@") && part.length > 1) {
       return (
         <span
