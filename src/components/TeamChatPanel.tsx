@@ -96,13 +96,39 @@ function formatBytes(bytes = 0) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+const INDIA_TIMEZONE = "Asia/Kolkata";
+
+function getIndiaDateKey(ms: number) {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: INDIA_TIMEZONE,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date(ms));
+  } catch {
+    return new Date(ms).toISOString().slice(0, 10);
+  }
+}
+
+function formatIndiaTime(ms: number) {
+  try {
+    return new Intl.DateTimeFormat("en-IN", {
+      timeZone: INDIA_TIMEZONE,
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: true,
+    }).format(new Date(ms));
+  } catch {
+    return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  }
+}
+
 function formatTime(iso?: string) {
   if (!iso) return "";
-  try {
-    return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  } catch {
-    return "";
-  }
+  const ms = new Date(iso).getTime();
+  if (!Number.isFinite(ms)) return "";
+  return formatIndiaTime(ms);
 }
 
 function formatWhatsAppPresence(
@@ -128,30 +154,36 @@ function formatWhatsAppPresence(
     const mins = Math.floor(diffSec / 60);
     return { isOnline: false, label: `last seen ${mins}m ago`, shortLabel: `${mins}m ago` };
   }
-  const seenDate = new Date(seenMs);
-  const nowDate = new Date(nowMs);
-  const timeStr = seenDate.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  if (seenDate.toDateString() === nowDate.toDateString()) {
-    const hrs = Math.floor(diffSec / 3600);
+
+  const timeStr = formatIndiaTime(seenMs);
+  const seenDayKey = getIndiaDateKey(seenMs);
+  const todayDayKey = getIndiaDateKey(nowMs);
+  const yesterdayDayKey = getIndiaDateKey(nowMs - 86400000);
+
+  if (seenDayKey === todayDayKey) {
+    const hrs = Math.max(1, Math.floor(diffSec / 3600));
     return {
       isOnline: false,
       label: `last seen today at ${timeStr} (${hrs}h ago)`,
-      shortLabel: `${hrs}h ago`,
+      shortLabel: timeStr,
     };
   }
-  const yesterday = new Date(nowMs - 86400000);
-  if (seenDate.toDateString() === yesterday.toDateString()) {
+  if (seenDayKey === yesterdayDayKey) {
     return {
       isOnline: false,
       label: `last seen yesterday at ${timeStr}`,
-      shortLabel: "yesterday",
+      shortLabel: `yesterday ${timeStr}`,
     };
   }
-  const dateStr = seenDate.toLocaleDateString([], { day: "numeric", month: "short" });
+  const dateStr = new Intl.DateTimeFormat("en-IN", {
+    timeZone: INDIA_TIMEZONE,
+    day: "numeric",
+    month: "short",
+  }).format(new Date(seenMs));
   return {
     isOnline: false,
     label: `last seen ${dateStr} at ${timeStr}`,
-    shortLabel: dateStr,
+    shortLabel: `${dateStr}, ${timeStr}`,
   };
 }
 

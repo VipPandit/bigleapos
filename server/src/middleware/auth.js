@@ -1,5 +1,17 @@
 import { Session, User } from "../models/index.js";
 
+const lastSeenTouchCache = new Map();
+
+function touchUserActivity(userId) {
+  const uid = String(userId || "");
+  if (!uid) return;
+  const now = Date.now();
+  const prev = lastSeenTouchCache.get(uid) || 0;
+  if (now - prev < 45000) return;
+  lastSeenTouchCache.set(uid, now);
+  User.updateOne({ _id: uid }, { $set: { lastSeenAt: new Date(now).toISOString() } }).catch(() => {});
+}
+
 export function isAdminUser(user) {
   return Boolean(user && (user.role === "super_admin" || user.role === "admin"));
 }
@@ -64,6 +76,7 @@ export async function requireAuth(req, res, next) {
 
     req.user = formatUser(user);
     req.authToken = token;
+    touchUserActivity(user._id);
     next();
   } catch (err) {
     next(err);

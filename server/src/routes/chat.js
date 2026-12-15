@@ -110,11 +110,24 @@ async function markChannelMessagesSeen(channelDoc, viewerUser) {
   return false;
 }
 
+function resolveBestLastSeenIso(u, latestMsgByUser = new Map()) {
+  const uid = String(u._id || u.id || "");
+  const candidates = [u.lastSeenAt, latestMsgByUser.get(uid), u.updatedAt];
+  let bestMs = 0;
+  for (const val of candidates) {
+    if (!val) continue;
+    const ms = new Date(val).getTime();
+    if (Number.isFinite(ms) && ms > bestMs) bestMs = ms;
+  }
+  return bestMs > 0 ? new Date(bestMs).toISOString() : "";
+}
+
 async function formatChannelForUser(
   channel,
   currentUserId,
   unreadByChannel = new Map(),
-  prefetchedActiveUsers = null
+  prefetchedActiveUsers = null,
+  latestMsgByUser = new Map()
 ) {
   const memberUsers = await getChannelMemberUsers(channel, prefetchedActiveUsers);
   let displayName = channel.name;
@@ -149,9 +162,7 @@ async function formatChannelForUser(
         role: u.role,
         jobTitle: u.jobTitle || "Team Member",
         online,
-        lastSeenAt: online
-          ? new Date().toISOString()
-          : u.lastSeenAt || (u.updatedAt ? new Date(u.updatedAt).toISOString() : ""),
+        lastSeenAt: online ? new Date().toISOString() : resolveBestLastSeenIso(u, latestMsgByUser),
       };
     }),
   };
@@ -186,7 +197,7 @@ chatRouter.get("/bootstrap", async (req, res, next) => {
   try {
     await ensureDefaultGeneralChannel();
 
-    const [channelsRaw, clientsRaw, usersRaw, unreadNotifsRaw] = await Promise.all([
+    const [channelsRaw, clientsRaw, usersRaw, unreadNotifsRaw, latestMsgsAgg] = await Promise.all([
       ChatChannel.find().sort({ lastMessageAt: -1, createdAt: 1 }).lean(),
       Client.find().sort({ pilot: -1, name: 1 }).lean(),
       User.find({ isActive: true }).sort({ createdAt: 1 }).lean(),
@@ -194,7 +205,18 @@ chatRouter.get("/bootstrap", async (req, res, next) => {
         .sort({ createdAt: -1 })
         .limit(100)
         .lean(),
+      ChatMessage.aggregate([
+        { $match: { senderUserId: { $ne: "" } } },
+        { $group: { _id: "$senderUserId", lastMsgAt: { $max: "$createdAt" } } },
+      ]),
     ]);
+
+    const latestMsgByUser = new Map();
+    for (const row of latestMsgsAgg || []) {
+      if (row?._id && row?.lastMsgAt) {
+        latestMsgByUser.set(String(row._id), row.lastMsgAt);
+      }
+    }
 
     const visibleClients = (isAdminUser(req.user)
       ? clientsRaw
@@ -217,7 +239,9 @@ chatRouter.get("/bootstrap", async (req, res, next) => {
     }
 
     const channels = await Promise.all(
-      accessibleChannelsRaw.map((ch) => formatChannelForUser(ch, req.user.id, unreadByChannel, usersRaw))
+      accessibleChannelsRaw.map((ch) =>
+        formatChannelForUser(ch, req.user.id, unreadByChannel, usersRaw, latestMsgByUser)
+      )
     );
 
     const typeOrder = { general: 0, project: 1, dm: 2 };
@@ -238,9 +262,7 @@ chatRouter.get("/bootstrap", async (req, res, next) => {
         jobTitle: u.jobTitle || "Team Member",
         assignedClients: u.assignedClients || [],
         online,
-        lastSeenAt: online
-          ? new Date().toISOString()
-          : u.lastSeenAt || (u.updatedAt ? new Date(u.updatedAt).toISOString() : ""),
+        lastSeenAt: online ? new Date().toISOString() : resolveBestLastSeenIso(u, latestMsgByUser),
       };
     });
 
