@@ -42,7 +42,7 @@ export function Settings() {
   const [cloudStatus, setCloudStatus] = useState<any>(null);
   const [cloudLoading, setCloudLoading] = useState(false);
   const [migratingCloud, setMigratingCloud] = useState(false);
-  const [cleanGridFsAfter, setCleanGridFsAfter] = useState(false);
+  const [cleanGridFsAfter, setCleanGridFsAfter] = useState(true);
   const [migrationSummary, setMigrationSummary] = useState<any>(null);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
 
@@ -88,9 +88,18 @@ export function Settings() {
 
   async function handleSaveKeys(e: React.FormEvent) {
     e.preventDefault();
-    await api.saveApiKeys(keys);
-    setSavedMsg("Encrypted API keys & Cloudinary credentials saved to backend vault.");
+    const res = await api.saveApiKeys(keys);
+    setSavedMsg(
+      res?.migrationStarted
+        ? "API keys & Cloudinary saved! Existing MongoDB images/videos are moving to Cloudinary automatically (zero data loss)..."
+        : "Encrypted API keys & Cloudinary credentials saved to backend vault."
+    );
     await loadSettings();
+    if (res?.migrationStarted) {
+      window.setTimeout(() => {
+        refreshCloudStatus().catch(() => {});
+      }, 3500);
+    }
   }
 
   async function handleMigrateToCloudinary() {
@@ -99,11 +108,12 @@ export function Settings() {
     try {
       const res = await api.migrateToCloudinary(cleanGridFsAfter);
       setMigrationSummary(res.summary);
-      if (res.usage || res.gridfs) {
+      if (res.usage || res.gridfs || res.mongoStats) {
         setCloudStatus((prev: any) => ({
           ...(prev || {}),
           usage: res.usage ?? prev?.usage,
           gridfs: res.gridfs ?? prev?.gridfs,
+          mongoStats: res.mongoStats ?? prev?.mongoStats,
         }));
       }
       setSavedMsg("Cloudinary migration completed cleanly without deleting active project data.");
@@ -445,6 +455,62 @@ export function Settings() {
           }
         />
         <div className="p-5 space-y-4 text-xs">
+          {cloudStatus?.mongoStats?.ok && (
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Database className="h-4 w-4 text-violet-600" />
+                  <span className="text-[11px] font-bold uppercase text-slate-700">
+                    MongoDB Atlas Storage (Text Only Target • 512 MB Free Limit)
+                  </span>
+                </div>
+                <span className="font-bold text-slate-900">
+                  {formatStorageBytes(cloudStatus.mongoStats.totalUsedBytes)} / 512 MB (
+                  {cloudStatus.mongoStats.usedPct}%)
+                </span>
+              </div>
+              <div className="w-full h-2.5 rounded-full bg-slate-200 overflow-hidden">
+                <div
+                  className={`h-full transition-all ${
+                    cloudStatus.mongoStats.usedPct > 75
+                      ? "bg-rose-500"
+                      : cloudStatus.mongoStats.usedPct > 45
+                      ? "bg-amber-500"
+                      : "bg-emerald-500"
+                  }`}
+                  style={{ width: `${Math.min(100, Math.max(2, cloudStatus.mongoStats.usedPct || 0))}%` }}
+                />
+              </div>
+              <div className="flex flex-wrap gap-x-5 gap-y-1 text-slate-600">
+                <span>
+                  Text & App Collections: <b className="text-slate-900">{formatStorageBytes(cloudStatus.mongoStats.textAndAppBytes)}</b>
+                </span>
+                <span>
+                  MongoDB GridFS Media/Files:{" "}
+                  <b className={cloudStatus.mongoStats.mediaGridFsBytes > 5 * 1024 * 1024 ? "text-rose-600" : "text-emerald-700"}>
+                    {formatStorageBytes(cloudStatus.mongoStats.mediaGridFsBytes)}
+                  </b>
+                </span>
+              </div>
+              {Array.isArray(cloudStatus.mongoStats.topCollections) && cloudStatus.mongoStats.topCollections.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {cloudStatus.mongoStats.topCollections.slice(0, 6).map((col: any) => (
+                    <span
+                      key={col.name}
+                      className={`px-2 py-0.5 rounded border text-[11px] font-mono ${
+                        col.isGridFsMedia
+                          ? "bg-amber-50 border-amber-200 text-amber-800"
+                          : "bg-white border-slate-200 text-slate-600"
+                      }`}
+                    >
+                      {col.name}: {formatStorageBytes(col.dataBytes)} ({col.count})
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
               <div className="text-[11px] font-bold uppercase text-slate-500">Cloudinary Quota</div>
@@ -468,7 +534,7 @@ export function Settings() {
             </div>
 
             <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-              <div className="text-[11px] font-bold uppercase text-slate-500">MongoDB GridFS Backup</div>
+              <div className="text-[11px] font-bold uppercase text-slate-500">MongoDB GridFS Media Queue</div>
               <div className="mt-1.5 space-y-1">
                 <div className="text-sm font-bold text-slate-900">
                   {cloudStatus?.gridfs?.totalFiles ?? 0} files ({formatStorageBytes(cloudStatus?.gridfs?.totalBytes || 0)})
@@ -489,7 +555,7 @@ export function Settings() {
                   onChange={(e) => setCleanGridFsAfter(e.target.checked)}
                   className="mt-0.5"
                 />
-                <span>Migration succeed hone ke baad MongoDB GridFS duplicate copies delete karein (space free karne ke liye)</span>
+                <span>Cloudinary upload verify hone ke baad hi MongoDB duplicate media chunks clean karein (Zero Data Loss)</span>
               </label>
               <Button
                 size="sm"
@@ -497,7 +563,7 @@ export function Settings() {
                 onClick={handleMigrateToCloudinary}
                 disabled={migratingCloud || !cloudStatus?.configured}
               >
-                {migratingCloud ? "Migrating Safely..." : "Move Old MongoDB Files → Cloudinary"}
+                {migratingCloud ? "Migrating Safely..." : "Move Old MongoDB Media → Cloudinary"}
               </Button>
             </div>
           </div>
@@ -505,8 +571,10 @@ export function Settings() {
           {migrationSummary && (
             <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900">
               Migrated — Chat Files: <b>{migrationSummary.migratedChatFiles}</b>, Post Media:{" "}
-              <b>{migrationSummary.migratedPostMedia}</b>, Client Files: <b>{migrationSummary.migratedClientFiles}</b>,
-              Freed GridFS: <b>{migrationSummary.freedGridFsEntries}</b>, Failed: <b>{migrationSummary.failed}</b>
+              <b>{migrationSummary.migratedPostMedia}</b>, History Versions:{" "}
+              <b>{migrationSummary.migratedContentVersions ?? 0}</b>, Client Files:{" "}
+              <b>{migrationSummary.migratedClientFiles}</b>, Freed MongoDB GridFS:{" "}
+              <b>{migrationSummary.freedGridFsEntries}</b>, Failed: <b>{migrationSummary.failed}</b>
             </div>
           )}
         </div>

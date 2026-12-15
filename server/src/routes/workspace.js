@@ -50,9 +50,11 @@ import { isAdminUser, canAccessClient, requireAdmin } from "../middleware/auth.j
 import { getAiJob, runWithAiProgress } from "../services/aiProgress.js";
 import { createAndPushNotifications, resolveAssigneeUser } from "../services/realtime.js";
 import {
+  ensureCloudinaryMigratedInBackground,
   getCloudinaryConfig,
   getCloudinaryUsage,
   getGridFsStorageSummary,
+  getMongoStorageBreakdown,
   migrateGridFsToCloudinary,
 } from "../services/cloudinaryStorage.js";
 
@@ -963,7 +965,15 @@ workspaceRouter.put("/settings/keys", requireAdmin, async (req, res, next) => {
       { $set: { valueEncrypted: encryptJson(nextKeys), isSecret: true } },
       { upsert: true }
     );
-    res.json({ ok: true, apiKeysMasked: maskCredentialsObject(nextKeys) });
+
+    const cfg = await getCloudinaryConfig();
+    let migrationStarted = false;
+    if (cfg.configured) {
+      migrationStarted = true;
+      void ensureCloudinaryMigratedInBackground({ reason: "keys_saved" });
+    }
+
+    res.json({ ok: true, apiKeysMasked: maskCredentialsObject(nextKeys), migrationStarted });
   } catch (err) {
     next(err);
   }
@@ -1681,10 +1691,11 @@ workspaceRouter.get("/ai/usage", async (req, res, next) => {
 // Cloudinary Cloud Storage Status, Live Usage & Zero-Loss Migration
 workspaceRouter.get("/storage/cloudinary/status", requireAdmin, async (_req, res, next) => {
   try {
-    const [cfg, usage, gridfs] = await Promise.all([
+    const [cfg, usage, gridfs, mongoStats] = await Promise.all([
       getCloudinaryConfig(),
       getCloudinaryUsage(),
       getGridFsStorageSummary(),
+      getMongoStorageBreakdown(),
     ]);
     res.json({
       ok: true,
@@ -1693,6 +1704,7 @@ workspaceRouter.get("/storage/cloudinary/status", requireAdmin, async (_req, res
       source: cfg.source,
       usage,
       gridfs,
+      mongoStats,
     });
   } catch (err) {
     next(err);
@@ -1701,10 +1713,14 @@ workspaceRouter.get("/storage/cloudinary/status", requireAdmin, async (_req, res
 
 workspaceRouter.post("/storage/cloudinary/migrate", requireAdmin, async (req, res, next) => {
   try {
-    const cleanGridFsAfter = Boolean(req.body?.cleanGridFsAfter);
+    const cleanGridFsAfter = req.body?.cleanGridFsAfter !== false;
     const summary = await migrateGridFsToCloudinary({ cleanGridFsAfter });
-    const [usage, gridfs] = await Promise.all([getCloudinaryUsage(), getGridFsStorageSummary()]);
-    res.json({ ok: true, summary, usage, gridfs });
+    const [usage, gridfs, mongoStats] = await Promise.all([
+      getCloudinaryUsage(),
+      getGridFsStorageSummary(),
+      getMongoStorageBreakdown(),
+    ]);
+    res.json({ ok: true, summary, usage, gridfs, mongoStats });
   } catch (err) {
     res.status(400).json({ ok: false, error: err?.message || "Cloudinary migration failed" });
   }

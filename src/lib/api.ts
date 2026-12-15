@@ -421,9 +421,9 @@ export const api = {
 
   getSettings: () => apiFetch<any>("/api/settings"),
   saveAgencySettings: (body: any) => apiFetch("/api/settings/agency", { method: "PUT", body: JSON.stringify(body) }),
-  saveApiKeys: (body: any) => apiFetch("/api/settings/keys", { method: "PUT", body: JSON.stringify(body) }),
+  saveApiKeys: (body: any) => apiFetch<any>("/api/settings/keys", { method: "PUT", body: JSON.stringify(body) }),
   getCloudinaryStatus: () => apiFetch<any>("/api/storage/cloudinary/status"),
-  migrateToCloudinary: (cleanGridFsAfter = false) =>
+  migrateToCloudinary: (cleanGridFsAfter = true) =>
     apiFetch<any>("/api/storage/cloudinary/migrate", {
       method: "POST",
       body: JSON.stringify({ cleanGridFsAfter }),

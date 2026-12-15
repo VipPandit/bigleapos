@@ -21,6 +21,7 @@ import { startScheduler, getSchedulerStatus, runSchedulerTick } from "./services
 import { GENERATED_IMAGES_DIR } from "./services/aiAgents.js";
 import { verifyApprovalToken } from "./services/notifications.js";
 import { ensureFileOnDiskFromGridFs } from "./services/gridfsBackup.js";
+import { ensureCloudinaryMigratedInBackground } from "./services/cloudinaryStorage.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4000);
@@ -143,6 +144,7 @@ export async function startServer({ mongoUri = MONGODB_URI, port = PORT } = {}) 
     console.log(`[Big Leap OS Backend] listening on http://localhost:${port}`);
     startScheduler();
     console.log(`[Big Leap OS Scheduler] active (polling every 15s for due scheduled posts)`);
+    void ensureCloudinaryMigratedInBackground({ reason: "startup" });
   });
 
   const shutdown = async () => {
