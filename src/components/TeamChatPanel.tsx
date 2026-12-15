@@ -105,6 +105,56 @@ function formatTime(iso?: string) {
   }
 }
 
+function formatWhatsAppPresence(
+  online?: boolean,
+  lastSeenAt?: string,
+  nowMs = Date.now()
+): { isOnline: boolean; label: string; shortLabel: string } {
+  if (online) {
+    return { isOnline: true, label: "Online", shortLabel: "Online" };
+  }
+  if (!lastSeenAt) {
+    return { isOnline: false, label: "Offline", shortLabel: "Offline" };
+  }
+  const seenMs = new Date(lastSeenAt).getTime();
+  if (!Number.isFinite(seenMs)) {
+    return { isOnline: false, label: "Offline", shortLabel: "Offline" };
+  }
+  const diffSec = Math.max(0, Math.floor((nowMs - seenMs) / 1000));
+  if (diffSec < 60) {
+    return { isOnline: false, label: "last seen just now", shortLabel: "just now" };
+  }
+  if (diffSec < 3600) {
+    const mins = Math.floor(diffSec / 60);
+    return { isOnline: false, label: `last seen ${mins}m ago`, shortLabel: `${mins}m ago` };
+  }
+  const seenDate = new Date(seenMs);
+  const nowDate = new Date(nowMs);
+  const timeStr = seenDate.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (seenDate.toDateString() === nowDate.toDateString()) {
+    const hrs = Math.floor(diffSec / 3600);
+    return {
+      isOnline: false,
+      label: `last seen today at ${timeStr} (${hrs}h ago)`,
+      shortLabel: `${hrs}h ago`,
+    };
+  }
+  const yesterday = new Date(nowMs - 86400000);
+  if (seenDate.toDateString() === yesterday.toDateString()) {
+    return {
+      isOnline: false,
+      label: `last seen yesterday at ${timeStr}`,
+      shortLabel: "yesterday",
+    };
+  }
+  const dateStr = seenDate.toLocaleDateString([], { day: "numeric", month: "short" });
+  return {
+    isOnline: false,
+    label: `last seen ${dateStr} at ${timeStr}`,
+    shortLabel: dateStr,
+  };
+}
+
 export function TeamChatPanel({
   user,
   variant,
@@ -190,6 +240,7 @@ export function TeamChatPanel({
   const [forwardChannelIds, setForwardChannelIds] = useState<string[]>([]);
   const [forwardUserIds, setForwardUserIds] = useState<string[]>([]);
   const [forwardingBusy, setForwardingBusy] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [mentionState, setMentionState] = useState<{
     query: string;
     startIndex: number;
@@ -214,6 +265,37 @@ export function TeamChatPanel({
     () => channels.find((c) => c.id === activeChannelId) || channels[0] || null,
     [channels, activeChannelId]
   );
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 30000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const activeDmPeer = useMemo(() => {
+    if (!activeChannel || activeChannel.type !== "dm") return null;
+    const memberOther = Array.isArray(activeChannel.members)
+      ? activeChannel.members.find((m: any) => String(m.id) !== String(user?.id))
+      : null;
+    const matchedTeam =
+      (memberOther && teamUsers.find((u) => String(u.id) === String(memberOther.id))) ||
+      teamUsers.find((u) => u.name === activeChannel.name);
+    return matchedTeam || memberOther || null;
+  }, [activeChannel, teamUsers, user?.id]);
+
+  const activeDmPresence = useMemo(() => {
+    if (!activeDmPeer) return null;
+    return formatWhatsAppPresence(Boolean(activeDmPeer.online), activeDmPeer.lastSeenAt, nowMs);
+  }, [activeDmPeer, nowMs]);
+
+  const activeChannelOnlineCount = useMemo(() => {
+    const members = Array.isArray(activeChannel?.members) && activeChannel.members.length > 0
+      ? activeChannel.members
+      : teamUsers;
+    return members.filter((m: any) => {
+      const liveUser = teamUsers.find((u) => String(u.id) === String(m.id));
+      return Boolean(liveUser?.online ?? m.online);
+    }).length;
+  }, [activeChannel?.members, teamUsers]);
 
   const sortedChannels = useMemo(() => {
     return [...channels].sort((a, b) => {
@@ -947,11 +1029,13 @@ export function TeamChatPanel({
                 {sortedDmUsers.map(({ userObj: u, existingDm }) => {
                   const active = existingDm && activeChannel?.id === existingDm.id;
                   const unread = Number(existingDm?.unreadCount) || 0;
+                  const presence = formatWhatsAppPresence(Boolean(u.online), u.lastSeenAt, nowMs);
                   return (
                     <button
                       key={u.id}
                       type="button"
                       onClick={() => handleOpenDm(u)}
+                      title={presence.label}
                       className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg transition-colors ${
                         active
                           ? "bg-sky-600/25 text-white font-semibold"
@@ -963,18 +1047,23 @@ export function TeamChatPanel({
                       <div className="min-w-0 text-left flex items-center gap-2 pr-2">
                         <span
                           className={`h-2 w-2 rounded-full shrink-0 ${
-                            unread > 0 ? "bg-emerald-400 animate-pulse" : "bg-emerald-400"
+                            presence.isOnline
+                              ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.85)]"
+                              : "bg-slate-500"
                           }`}
                         />
                         <div className="min-w-0">
-                          <div className={`truncate ${unread > 0 ? "font-bold text-white" : ""}`}>
-                            {u.name}
+                          <div className={`truncate flex items-center gap-1.5 ${unread > 0 ? "font-bold text-white" : ""}`}>
+                            <span className="truncate">{u.name}</span>
                           </div>
-                          {existingDm?.lastMessageText && (
-                            <div className="text-[10px] text-slate-400 truncate max-w-[140px]">
-                              {existingDm.lastMessageText}
-                            </div>
-                          )}
+                          <div className="text-[10px] truncate max-w-[155px] flex items-center gap-1">
+                            <span className={presence.isOnline ? "text-emerald-400 font-semibold" : "text-slate-400"}>
+                              {presence.shortLabel}
+                            </span>
+                            {existingDm?.lastMessageText && (
+                              <span className="text-slate-400 truncate">• {existingDm.lastMessageText}</span>
+                            )}
+                          </div>
                         </div>
                       </div>
                       {unread > 0 && (
@@ -1017,14 +1106,34 @@ export function TeamChatPanel({
                   </span>
                 )}
               </div>
-              <button
-                type="button"
-                onClick={() => setShowMembersBar((v) => !v)}
-                className="text-[10px] text-slate-300 hover:text-white inline-flex items-center gap-1 truncate max-w-full"
-              >
-                <Users className="h-3 w-3 shrink-0" />
-                <span className="truncate">{activeChannel?.memberCount || teamUsers.length} members receive Chrome alerts</span>
-              </button>
+              {activeChannel?.type === "dm" && activeDmPresence ? (
+                <div className="text-[10px] inline-flex items-center gap-1.5 truncate max-w-full">
+                  <span
+                    className={`h-2 w-2 rounded-full shrink-0 ${
+                      activeDmPresence.isOnline ? "bg-emerald-400 animate-pulse" : "bg-slate-400"
+                    }`}
+                  />
+                  <span
+                    className={`truncate ${
+                      activeDmPresence.isOnline ? "text-emerald-300 font-semibold" : "text-slate-300"
+                    }`}
+                  >
+                    {activeDmPresence.label}
+                  </span>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowMembersBar((v) => !v)}
+                  className="text-[10px] text-slate-300 hover:text-white inline-flex items-center gap-1 truncate max-w-full"
+                >
+                  <Users className="h-3 w-3 shrink-0" />
+                  <span className="truncate">
+                    {activeChannelOnlineCount > 0 ? `${activeChannelOnlineCount} online • ` : ""}
+                    {activeChannel?.memberCount || teamUsers.length} members receive Chrome alerts
+                  </span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -1108,12 +1217,23 @@ export function TeamChatPanel({
                     <div className="max-h-60 overflow-y-auto divide-y divide-slate-100">
                       {teamUsers
                         .filter((u) => String(u.id) !== String(user?.id))
-                        .map((u) => (
+                        .map((u) => {
+                          const presence = formatWhatsAppPresence(Boolean(u.online), u.lastSeenAt, nowMs);
+                          return (
                           <div key={u.id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
                             <div className="min-w-0">
-                              <div className="font-semibold truncate">{u.name}</div>
-                              <div className="text-[10px] text-slate-400 truncate">
-                                {u.jobTitle || u.role || "Member"}
+                              <div className="font-semibold truncate flex items-center gap-1.5">
+                                <span
+                                  className={`h-2 w-2 rounded-full shrink-0 ${
+                                    presence.isOnline ? "bg-emerald-500" : "bg-slate-400"
+                                  }`}
+                                />
+                                <span className="truncate">{u.name}</span>
+                              </div>
+                              <div className="text-[10px] truncate">
+                                <span className={presence.isOnline ? "text-emerald-600 font-semibold" : "text-slate-400"}>
+                                  {presence.label}
+                                </span>
                               </div>
                             </div>
                             <div className="flex items-center gap-1 shrink-0">
@@ -1167,7 +1287,8 @@ export function TeamChatPanel({
                               </button>
                             </div>
                           </div>
-                        ))}
+                          );
+                        })}
                     </div>
                   </div>
                 )}
@@ -1318,17 +1439,24 @@ export function TeamChatPanel({
                 <span className="text-slate-400 font-semibold shrink-0">DM:</span>
                 {sortedDmUsers.map(({ userObj: u, existingDm }) => {
                   const unread = Number(existingDm?.unreadCount) || 0;
+                  const presence = formatWhatsAppPresence(Boolean(u.online), u.lastSeenAt, nowMs);
                   return (
                     <button
                       key={u.id}
                       type="button"
                       onClick={() => handleOpenDm(u)}
+                      title={`${u.name} — ${presence.label}`}
                       className={`shrink-0 px-2 py-0.5 rounded-full border inline-flex items-center gap-1 ${
                         unread > 0
                           ? "bg-emerald-50 border-emerald-400 text-emerald-800 font-bold"
                           : "bg-white border-slate-200 hover:border-sky-400 text-slate-600 hover:text-sky-700"
                       }`}
                     >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                          presence.isOnline ? "bg-emerald-500" : "bg-slate-400"
+                        }`}
+                      />
                       <span>{u.name}</span>
                       {unread > 0 && (
                         <span className="px-1 rounded-full bg-emerald-600 text-white text-[9px] font-bold">

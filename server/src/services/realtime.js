@@ -4,6 +4,37 @@ import { ChatChannel, User, UserNotification } from "../models/index.js";
 // Map<userId, Set<express.Response>>
 const sseClientsByUser = new Map();
 
+export function isUserOnline(userId) {
+  const uid = String(userId || "");
+  const bucket = uid ? sseClientsByUser.get(uid) : null;
+  return Boolean(bucket && bucket.size > 0);
+}
+
+export function getOnlineUserIds() {
+  const ids = [];
+  for (const [uid, bucket] of sseClientsByUser.entries()) {
+    if (bucket && bucket.size > 0) ids.push(uid);
+  }
+  return ids;
+}
+
+export async function recordUserLastSeen(userId, online = null) {
+  const uid = String(userId || "");
+  if (!uid) return "";
+  const nowIso = new Date().toISOString();
+  try {
+    await User.updateOne({ _id: uid }, { $set: { lastSeenAt: nowIso } });
+  } catch {}
+  if (online !== null) {
+    pushToUsers("*", "user_presence", {
+      userId: uid,
+      online: Boolean(online),
+      lastSeenAt: nowIso,
+    });
+  }
+  return nowIso;
+}
+
 export function addSseClient(userId, res) {
   const uid = String(userId || "");
   if (!uid) return () => {};
@@ -11,12 +42,17 @@ export function addSseClient(userId, res) {
     sseClientsByUser.set(uid, new Set());
   }
   const bucket = sseClientsByUser.get(uid);
+  const wasOffline = bucket.size === 0;
   bucket.add(res);
+  if (wasOffline) {
+    void recordUserLastSeen(uid, true);
+  }
 
   return () => {
     bucket.delete(res);
     if (bucket.size === 0) {
       sseClientsByUser.delete(uid);
+      void recordUserLastSeen(uid, false);
     }
   };
 }

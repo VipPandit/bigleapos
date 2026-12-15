@@ -384,6 +384,7 @@ const UserSchema = new Schema(
     jobTitle: { type: String, default: "Social Media Executive" },
     assignedClients: { type: [String], default: [] },
     isActive: { type: Boolean, default: true },
+    lastSeenAt: { type: String, default: "" },
   },
   { timestamps: true }
 );

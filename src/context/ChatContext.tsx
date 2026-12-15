@@ -1156,6 +1156,30 @@ export function ChatProvider({
           handleCallSignalRef.current(sig);
         } catch {}
       });
+      es.addEventListener("user_presence", (ev: MessageEvent) => {
+        try {
+          const p = JSON.parse(ev.data);
+          const uid = String(p?.userId || "");
+          if (!uid) return;
+          const online = Boolean(p.online);
+          const lastSeenAt = p.lastSeenAt || new Date().toISOString();
+          setTeamUsers((prev) =>
+            prev.map((u) => (String(u.id) === uid ? { ...u, online, lastSeenAt } : u))
+          );
+          setChannels((prev) =>
+            prev.map((c) => {
+              if (!Array.isArray(c.members)) return c;
+              let touched = false;
+              const nextMembers = c.members.map((m: any) => {
+                if (String(m.id) !== uid) return m;
+                touched = true;
+                return { ...m, online, lastSeenAt };
+              });
+              return touched ? { ...c, members: nextMembers } : c;
+            })
+          );
+        } catch {}
+      });
       es.addEventListener("channel_created", () => {
         refreshBootstrap();
       });

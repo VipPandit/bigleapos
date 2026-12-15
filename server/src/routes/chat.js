@@ -13,7 +13,9 @@ import {
   ensureDefaultGeneralChannel,
   formatUserNotification,
   getChannelMemberUsers,
+  isUserOnline,
   pushToUsers,
+  recordUserLastSeen,
 } from "../services/realtime.js";
 import {
   deleteGridFsFiles,
@@ -138,12 +140,20 @@ async function formatChannelForUser(
     lastSenderName: channel.lastSenderName || "",
     unreadCount: unreadByChannel.get(channel.id) || 0,
     memberCount: memberUsers.length,
-    members: memberUsers.map((u) => ({
-      id: String(u._id || u.id),
-      name: u.name,
-      role: u.role,
-      jobTitle: u.jobTitle || "Team Member",
-    })),
+    members: memberUsers.map((u) => {
+      const uid = String(u._id || u.id);
+      const online = isUserOnline(uid);
+      return {
+        id: uid,
+        name: u.name,
+        role: u.role,
+        jobTitle: u.jobTitle || "Team Member",
+        online,
+        lastSeenAt: online
+          ? new Date().toISOString()
+          : u.lastSeenAt || (u.updatedAt ? new Date(u.updatedAt).toISOString() : ""),
+      };
+    }),
   };
 }
 
@@ -218,13 +228,21 @@ chatRouter.get("/bootstrap", async (req, res, next) => {
       return String(b.lastMessageAt || "").localeCompare(String(a.lastMessageAt || ""));
     });
 
-    const teamUsers = usersRaw.map((u) => ({
-      id: String(u._id),
-      name: u.name,
-      role: u.role,
-      jobTitle: u.jobTitle || "Team Member",
-      assignedClients: u.assignedClients || [],
-    }));
+    const teamUsers = usersRaw.map((u) => {
+      const uid = String(u._id);
+      const online = isUserOnline(uid);
+      return {
+        id: uid,
+        name: u.name,
+        role: u.role,
+        jobTitle: u.jobTitle || "Team Member",
+        assignedClients: u.assignedClients || [],
+        online,
+        lastSeenAt: online
+          ? new Date().toISOString()
+          : u.lastSeenAt || (u.updatedAt ? new Date(u.updatedAt).toISOString() : ""),
+      };
+    });
 
     res.json({
       ok: true,
@@ -524,6 +542,7 @@ async function publishChannelMessage({
   channel.lastMessageText = summary.slice(0, 140);
   channel.lastSenderName = actorUser.name;
   await channel.save();
+  void recordUserLastSeen(actorUser.id, null);
 
   const formattedMsg = formatMessage(created);
   const recipients = await getChannelMemberUsers(channel);
