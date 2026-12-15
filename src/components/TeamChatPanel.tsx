@@ -1688,44 +1688,20 @@ export function TeamChatPanel({
                     )}
                   </div>
 
-                  {reactPickerMsgId === m.id && (
-                    <div
-                      onMouseDown={(e) => e.stopPropagation()}
-                      className={`absolute bottom-full mb-1.5 z-30 flex items-center gap-1 px-2 py-1 rounded-full bg-white border border-slate-200 shadow-xl ${
-                        isMine ? "right-1" : "left-1"
-                      }`}
-                    >
-                      {QUICK_REACTIONS.map((em) => {
-                        const iReacted =
-                          Array.isArray(m.reactions) &&
-                          m.reactions.some(
-                            (r: any) => String(r.userId) === String(user?.id) && r.emoji === em
-                          );
-                        return (
-                          <button
-                            key={em}
-                            type="button"
-                            onClick={() => void handleReactToMessage(m.id, em)}
-                            className={`h-7 w-7 rounded-full flex items-center justify-center text-base transition-transform hover:scale-125 ${
-                              iReacted ? "bg-emerald-100 ring-1 ring-emerald-400" : "hover:bg-slate-100"
-                            }`}
-                          >
-                            {em}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-
                   <div
-                    className={`max-w-[80%] min-w-0 rounded-2xl px-3.5 py-2.5 text-xs shadow-xs space-y-2 transition-all ${
-                      highlightedMsgId === m.id ? "ring-2 ring-emerald-400 ring-offset-2" : ""
-                    } ${
-                      isMine
-                        ? "bg-[#d9fdd3] text-slate-900 border border-emerald-200 rounded-br-sm"
-                        : "bg-white text-slate-800 border border-slate-200 rounded-bl-sm"
+                    className={`flex flex-col max-w-[80%] min-w-0 ${
+                      isMine ? "items-end" : "items-start"
                     }`}
                   >
+                    <div
+                      className={`w-full min-w-0 rounded-2xl px-3.5 py-2.5 text-xs shadow-xs space-y-2 transition-all ${
+                        highlightedMsgId === m.id ? "ring-2 ring-emerald-400 ring-offset-2" : ""
+                      } ${
+                        isMine
+                          ? "bg-[#d9fdd3] text-slate-900 border border-emerald-200 rounded-br-sm"
+                          : "bg-white text-slate-800 border border-slate-200 rounded-bl-sm"
+                      }`}
+                    >
                     {m.forwardedFrom?.senderName && (
                       <div className="text-[10px] italic text-slate-500 flex items-center gap-1">
                         <Forward className="h-3 w-3 shrink-0" />
@@ -1969,6 +1945,34 @@ export function TeamChatPanel({
                         </div>
                       );
                     })()}
+                    </div>
+
+                    {reactPickerMsgId === m.id && (
+                      <div
+                        onMouseDown={(e) => e.stopPropagation()}
+                        className="mt-1.5 flex items-center gap-1 px-2 py-1 rounded-full bg-white border border-slate-200 shadow-lg z-30"
+                      >
+                        {QUICK_REACTIONS.map((em) => {
+                          const iReacted =
+                            Array.isArray(m.reactions) &&
+                            m.reactions.some(
+                              (r: any) => String(r.userId) === String(user?.id) && r.emoji === em
+                            );
+                          return (
+                            <button
+                              key={em}
+                              type="button"
+                              onClick={() => void handleReactToMessage(m.id, em)}
+                              className={`h-7 w-7 rounded-full flex items-center justify-center text-base transition-transform hover:scale-125 ${
+                                iReacted ? "bg-emerald-100 ring-1 ring-emerald-400" : "hover:bg-slate-100"
+                              }`}
+                            >
+                              {em}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 </div>
               );
