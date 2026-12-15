@@ -65,6 +65,94 @@ authRouter.get("/me", requireAuth, (req, res) => {
   res.json({ ok: true, user: req.user });
 });
 
+authRouter.patch("/profile", requireAuth, async (req, res, next) => {
+  try {
+    const target = await User.findById(req.user.id);
+    if (!target || !target.isActive) {
+      return res.status(404).json({ error: "User account not found" });
+    }
+
+    const oldEmail = String(target.email || "").trim().toLowerCase();
+    const oldName = String(target.name || "").trim();
+    const { name, email, jobTitle } = req.body || {};
+
+    if (name !== undefined) {
+      const cleanName = String(name || "").trim();
+      if (cleanName.length < 2) {
+        return res.status(400).json({ error: "Username / Display Name must be at least 2 characters" });
+      }
+      target.name = cleanName.slice(0, 80);
+    }
+
+    if (email !== undefined) {
+      const cleanEmail = String(email || "").trim().toLowerCase();
+      if (!cleanEmail || !cleanEmail.includes("@")) {
+        return res.status(400).json({ error: "Please enter a valid login email" });
+      }
+      if (cleanEmail !== oldEmail) {
+        const dup = await User.findOne({ email: cleanEmail, _id: { $ne: target._id } }).lean();
+        if (dup) {
+          return res.status(409).json({ error: "This email is already used by another account" });
+        }
+        target.email = cleanEmail;
+      }
+    }
+
+    if (jobTitle !== undefined) {
+      const cleanJob = String(jobTitle || "").trim();
+      if (cleanJob) target.jobTitle = cleanJob.slice(0, 80);
+    }
+
+    await target.save();
+
+    await TeamMember.updateMany(
+      { $or: [{ email: oldEmail }, { name: oldName }] },
+      {
+        $set: {
+          name: target.name,
+          email: target.email,
+          role: target.jobTitle || "Team Member",
+        },
+      }
+    ).catch(() => {});
+
+    res.json({ ok: true, user: formatUser(target) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+authRouter.post("/change-password", requireAuth, async (req, res, next) => {
+  try {
+    const { currentPassword = "", newPassword = "" } = req.body || {};
+    const target = await User.findById(req.user.id);
+    if (!target || !target.isActive) {
+      return res.status(404).json({ error: "User account not found" });
+    }
+
+    if (!verifyPassword(String(currentPassword), target.passwordHash)) {
+      return res.status(400).json({ error: "Current password is incorrect" });
+    }
+    const cleanNew = String(newPassword || "").trim();
+    if (cleanNew.length < 4) {
+      return res.status(400).json({ error: "New password must be at least 4 characters" });
+    }
+
+    target.passwordHash = hashPassword(cleanNew);
+    await target.save();
+
+    // Keep current session valid, revoke older sessions elsewhere
+    await Session.deleteMany({
+      userId: String(target._id),
+      token: { $ne: req.authToken },
+    }).catch(() => {});
+
+    res.json({ ok: true, message: "Password updated successfully" });
+  } catch (err) {
+    next(err);
+  }
+});
+
 authRouter.post("/logout", requireAuth, async (req, res, next) => {
   try {
     await Session.deleteOne({ token: req.authToken });
@@ -168,8 +256,18 @@ usersRouter.patch("/:id", async (req, res, next) => {
         ? "user"
         : target.role;
 
+    const oldEmail = String(target.email || "").trim().toLowerCase();
+    const oldName = String(target.name || "").trim();
+    const cleanEmail = String(email || target.email).trim().toLowerCase();
+    if (cleanEmail !== oldEmail) {
+      const dup = await User.findOne({ email: cleanEmail, _id: { $ne: target._id } }).lean();
+      if (dup) {
+        return res.status(409).json({ error: "A user with this email already exists" });
+      }
+    }
+
     target.name = name.trim();
-    target.email = email.trim().toLowerCase();
+    target.email = cleanEmail;
     if (password && String(password).trim().length >= 4) {
       target.passwordHash = hashPassword(String(password).trim());
     }
@@ -178,6 +276,11 @@ usersRouter.patch("/:id", async (req, res, next) => {
     if (Array.isArray(assignedClients)) target.assignedClients = assignedClients;
     target.isActive = Boolean(isActive);
     await target.save();
+
+    await TeamMember.updateMany(
+      { $or: [{ email: oldEmail }, { name: oldName }] },
+      { $set: { name: target.name, email: target.email, role: target.jobTitle || "Team Member" } }
+    ).catch(() => {});
 
     if (!target.isActive) {
       await Session.deleteMany({ userId: String(target._id) });

@@ -1269,6 +1269,14 @@ export function ChatProvider({
   }, [user?.id]);
 
   useEffect(() => {
+    const onUserUpdated = () => {
+      void refreshBootstrap();
+    };
+    window.addEventListener("bigleap:user-updated", onUserUpdated);
+    return () => window.removeEventListener("bigleap:user-updated", onUserUpdated);
+  }, [user?.id]);
+
+  useEffect(() => {
     const handler = (ev: Event) => {
       const detail = (ev as CustomEvent)?.detail || {};
       const targetClientId = detail.clientId || "";

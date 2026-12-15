@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { Bell, Search, LogOut, User, Shield, Menu, AlertTriangle, CheckCircle2, Clock, Sparkles, FolderKanban } from "lucide-react";
+import { Bell, Search, LogOut, User, Shield, Menu, AlertTriangle, CheckCircle2, Clock, Sparkles, FolderKanban, KeyRound } from "lucide-react";
 import { api } from "../lib/api";
+import { AccountProfileModal } from "./AccountProfileModal";
 import {
   getChromeNotifStatus,
   requestChromeNotifPermission,
@@ -33,6 +34,7 @@ export function Header({
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifs, setNotifs] = useState<any[]>([]);
   const [chromeStatus, setChromeStatus] = useState(() => getChromeNotifStatus());
+  const [profileOpen, setProfileOpen] = useState(false);
 
   useEffect(() => {
     api.getNotifications().then((r) => setNotifs(r.notifications || [])).catch(() => {});
@@ -168,20 +170,28 @@ export function Header({
             )}
           </div>
           <div className="hidden sm:block h-8 w-px bg-slate-200" />
-          <div className="hidden sm:flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setProfileOpen(true)}
+            title="Change Username, Profile or Password"
+            className="flex items-center gap-2 px-2 py-1 rounded-xl hover:bg-slate-100 transition-colors text-left"
+          >
             <div
               className={
-                "h-9 w-9 rounded-full flex items-center justify-center text-white text-sm font-semibold " +
+                "h-9 w-9 rounded-full flex items-center justify-center text-white text-sm font-semibold shrink-0 " +
                 (isAdmin ? "bg-gradient-to-br from-violet-600 to-indigo-600" : "bg-gradient-to-br from-blue-600 to-cyan-600")
               }
             >
               {isAdmin ? <Shield className="h-4 w-4" /> : <User className="h-4 w-4" />}
             </div>
-            <div className="text-right leading-tight">
-              <div className="text-sm font-semibold text-slate-900">{user?.name || "Super Admin"}</div>
+            <div className="hidden sm:block text-right leading-tight">
+              <div className="text-sm font-semibold text-slate-900 flex items-center gap-1 justify-end">
+                <span>{user?.name || "Super Admin"}</span>
+                <KeyRound className="h-3 w-3 text-slate-400" />
+              </div>
               <div className="text-[11px] text-slate-500">{roleLabel}</div>
             </div>
-          </div>
+          </button>
           {onLogout && (
             <button
               onClick={onLogout}
@@ -194,6 +204,7 @@ export function Header({
           )}
         </div>
       </div>
+      <AccountProfileModal open={profileOpen} user={user} onClose={() => setProfileOpen(false)} />
     </header>
   );
 }

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Badge, Button, Card, CardHeader, ProgressBar } from "../components/ui";
+import { AccountProfileModal } from "../components/AccountProfileModal";
 import { EmbeddedTeamChat } from "../components/TeamChatWidget";
 import { useOptionalTeamChat } from "../context/ChatContext";
 import { api, withAuthToken } from "../lib/api";
@@ -20,6 +21,7 @@ import {
   FolderKanban,
   Hash,
   Kanban,
+  KeyRound,
   LayoutDashboard,
   ListTodo,
   LogOut,
@@ -97,6 +99,7 @@ export function ProjectManagement({
 
   // Notifications Bell in PM Workspace
   const [notifOpen, setNotifOpen] = useState(false);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [pmNotifs, setPmNotifs] = useState<any[]>([]);
   const [unreadNotifCount, setUnreadNotifCount] = useState(0);
   const [chromeStatus, setChromeStatus] = useState(() => getChromeNotifStatus());
@@ -594,6 +597,13 @@ export function ProjectManagement({
           <div className="text-[11px] text-slate-400">
             {isAdmin ? "Admin (Full PM + User Control)" : `${projects.length} Assigned Project(s)`}
           </div>
+          <button
+            type="button"
+            onClick={() => setProfileModalOpen(true)}
+            className="mt-2 w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md bg-indigo-600/20 hover:bg-indigo-600/35 text-indigo-200 border border-indigo-500/30 text-[11px] font-semibold transition-colors"
+          >
+            <KeyRound className="h-3 w-3" /> Change Username / Password
+          </button>
         </div>
         <button
           onClick={onLogout}
@@ -2367,6 +2377,12 @@ export function ProjectManagement({
           </Card>
         </div>
       )}
+
+      <AccountProfileModal
+        open={profileModalOpen}
+        user={user}
+        onClose={() => setProfileModalOpen(false)}
+      />
     </div>
   );
 }

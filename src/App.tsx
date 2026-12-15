@@ -104,8 +104,16 @@ export default function App() {
       setUser(null);
       setPage("dashboard");
     };
+    const onUserUpdated = (ev: Event) => {
+      const next = (ev as CustomEvent)?.detail;
+      if (next?.id) setUser(next);
+    };
     window.addEventListener("bigleap:unauthorized", onUnauthorized);
-    return () => window.removeEventListener("bigleap:unauthorized", onUnauthorized);
+    window.addEventListener("bigleap:user-updated", onUserUpdated);
+    return () => {
+      window.removeEventListener("bigleap:unauthorized", onUnauthorized);
+      window.removeEventListener("bigleap:user-updated", onUserUpdated);
+    };
   }, []);
 
   function switchLoginMode(next: "admin" | "user") {

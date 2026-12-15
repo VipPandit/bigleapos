@@ -121,6 +121,16 @@ export const api = {
       body: JSON.stringify({ email, password }),
     }),
   getMe: () => apiFetch<{ ok: boolean; user: any }>("/api/auth/me"),
+  updateMyProfile: (body: { name: string; email?: string; jobTitle?: string }) =>
+    apiFetch<{ ok: boolean; user: any }>("/api/auth/profile", {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  changeMyPassword: (body: { currentPassword: string; newPassword: string }) =>
+    apiFetch<{ ok: boolean; message: string }>("/api/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   logout: () => apiFetch("/api/auth/logout", { method: "POST" }),
 
   // User Management (Admin / Super Admin only)

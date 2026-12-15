@@ -1,13 +1,14 @@
 import { useEffect, useState } from "react";
 import { Card, CardHeader, Badge, Button } from "../components/ui";
 import { api } from "../lib/api";
-import { Plus, Pencil, Trash2, Shield, Users as UsersIcon, X, Check } from "lucide-react";
+import { Plus, Pencil, Trash2, Shield, Users as UsersIcon, X, Check, Eye, EyeOff } from "lucide-react";
 
 export function UsersPage({ currentUser }: { currentUser: any }) {
   const [users, setUsers] = useState<any[]>([]);
   const [clients, setClients] = useState<any[]>([]);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<any | null>(null);
+  const [showPassword, setShowPassword] = useState(false);
   const [notice, setNotice] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
   const [form, setForm] = useState({
@@ -224,7 +225,7 @@ export function UsersPage({ currentUser }: { currentUser: any }) {
             <form onSubmit={handleSave} className="space-y-3 text-sm">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-xs font-semibold text-slate-600">Full Name</label>
+                  <label className="text-xs font-semibold text-slate-600">Full Name / Username</label>
                   <input
                     required
                     value={form.name}
@@ -233,7 +234,7 @@ export function UsersPage({ currentUser }: { currentUser: any }) {
                   />
                 </div>
                 <div>
-                  <label className="text-xs font-semibold text-slate-600">Email</label>
+                  <label className="text-xs font-semibold text-slate-600">Login Email</label>
                   <input
                     type="email"
                     required
@@ -249,14 +250,23 @@ export function UsersPage({ currentUser }: { currentUser: any }) {
                   <label className="text-xs font-semibold text-slate-600">
                     {editing ? "Reset Password (optional)" : "Password"}
                   </label>
-                  <input
-                    type="password"
-                    required={!editing}
-                    value={form.password}
-                    onChange={(e) => setForm({ ...form, password: e.target.value })}
-                    placeholder={editing ? "Leave blank to keep existing" : "Min 4 characters"}
-                    className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg"
-                  />
+                  <div className="relative mt-1">
+                    <input
+                      type={showPassword ? "text" : "password"}
+                      required={!editing}
+                      value={form.password}
+                      onChange={(e) => setForm({ ...form, password: e.target.value })}
+                      placeholder={editing ? "Leave blank to keep existing" : "Min 4 characters"}
+                      className="w-full pl-3 pr-9 py-2 border border-slate-200 rounded-lg"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                    >
+                      {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
                 </div>
                 <div>
                   <label className="text-xs font-semibold text-slate-600">Job Title</label>
