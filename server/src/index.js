@@ -37,21 +37,26 @@ export function createApp() {
   app.use(cors());
   app.use(express.json({ limit: "10mb" }));
 
-  app.get("/api/health", async (_req, res) => {
-    const [scheduler, cfg, gridfs, mongoStats] = await Promise.all([
-      getSchedulerStatus().catch(() => ({})),
-      getCloudinaryConfig().catch(() => ({ configured: false, source: "none", cloudName: "" })),
-      getGridFsStorageSummary().catch(() => ({ buckets: {}, totalFiles: 0, totalBytes: 0 })),
-      getMongoStorageBreakdown().catch(() => ({ ok: false, topCollections: [] })),
-    ]);
-    const toMb = (bytes = 0) => Number(((Number(bytes) || 0) / (1024 * 1024)).toFixed(2));
-    res.json({
+  app.get("/api/health", async (req, res) => {
+    const scheduler = await getSchedulerStatus().catch(() => ({}));
+    const payload = {
       ok: true,
       service: "big-leap-os-backend",
       database: "mongodb",
       mongoUri: MONGODB_URI.replace(/\/\/([^:@]+):([^@]+)@/, "//***:***@"),
       scheduler,
-      storage: {
+      migration: getLastMigrationStatus(),
+      now: new Date().toISOString(),
+    };
+
+    if (String(req.query?.details || "") === "1") {
+      const [cfg, gridfs, mongoStats] = await Promise.all([
+        getCloudinaryConfig().catch(() => ({ configured: false, source: "none", cloudName: "" })),
+        getGridFsStorageSummary().catch(() => ({ buckets: {}, totalFiles: 0, totalBytes: 0 })),
+        getMongoStorageBreakdown().catch(() => ({ ok: false, topCollections: [] })),
+      ]);
+      const toMb = (bytes = 0) => Number(((Number(bytes) || 0) / (1024 * 1024)).toFixed(2));
+      payload.storage = {
         cloudinaryConfigured: Boolean(cfg.configured),
         cloudinarySource: cfg.source || "none",
         cloudName: cfg.cloudName || "",
@@ -70,10 +75,10 @@ export function createApp() {
           dataMb: toMb(c.dataBytes),
           storageMb: toMb(c.storageBytes),
         })),
-        migration: getLastMigrationStatus(),
-      },
-      now: new Date().toISOString(),
-    });
+      };
+    }
+
+    res.json(payload);
   });
 
   // Serve generated images & uploaded post media (restores automatically from MongoDB GridFS if disk reset)
@@ -177,7 +182,10 @@ export async function startServer({ mongoUri = MONGODB_URI, port = PORT } = {}) 
     console.log(`[Big Leap OS Backend] listening on http://localhost:${port}`);
     startScheduler();
     console.log(`[Big Leap OS Scheduler] active (polling every 15s for due scheduled posts)`);
-    void ensureCloudinaryMigratedInBackground({ reason: "startup" });
+    // Delay background migration briefly so Render's startup /api/health checks turn green immediately
+    setTimeout(() => {
+      void ensureCloudinaryMigratedInBackground({ reason: "startup" });
+    }, 15000);
   });
 
   const shutdown = async () => {

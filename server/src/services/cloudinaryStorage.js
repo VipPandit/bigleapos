@@ -174,6 +174,7 @@ export async function uploadToCloudinary({
     res = await fetch(`https://api.cloudinary.com/v1_1/${cfg.cloudName}/${resourceType}/upload`, {
       method: "POST",
       body: fd,
+      signal: AbortSignal.timeout(90000),
     });
     const json = await res.json().catch(() => ({}));
     if (!res.ok || !json?.secure_url) {
@@ -467,6 +468,7 @@ async function uploadGridFsChunkedToCloudinary({
         "Content-Range": `bytes ${startOffset}-${endOffset}/${totalBytes}`,
       },
       body: fd,
+      signal: AbortSignal.timeout(90000),
     });
     const json = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -949,8 +951,15 @@ export async function ensureCloudinaryMigratedInBackground({ reason = "auto", cl
         return { ok: false, skipped: true, reason: "Cloudinary not configured" };
       }
 
-      const [gridfs, mongoStats] = await Promise.all([getGridFsStorageSummary(), getMongoStorageBreakdown()]);
-      const hasMediaChunks = (gridfs?.totalFiles || 0) > 0 || (mongoStats?.mediaGridFsBytes || 0) >= 64 * 1024;
+      const gridfs = await getGridFsStorageSummary();
+      let chunkDocs = 0;
+      if ((gridfs?.totalFiles || 0) === 0 && mongoose.connection.readyState === 1 && mongoose.connection.db) {
+        const db = mongoose.connection.db;
+        for (const b of ["chat_files", "media_files", "client_files"]) {
+          chunkDocs += await db.collection(`${b}.chunks`).estimatedDocumentCount().catch(() => 0);
+        }
+      }
+      const hasMediaChunks = (gridfs?.totalFiles || 0) > 0 || chunkDocs > 0;
       if (!hasMediaChunks) {
         lastMigrationStatus = { startedAt, finishedAt: new Date().toISOString(), reason, ok: true, skipped: true, reasonText: "MongoDB GridFS already clean (text-only)" };
         return { ok: true, skipped: true, reason: "MongoDB GridFS already clean (text-only)" };
@@ -958,7 +967,7 @@ export async function ensureCloudinaryMigratedInBackground({ reason = "auto", cl
 
       console.log(
         `[Cloudinary Auto-Migrate:${reason}] Moving ${gridfs.totalFiles} GridFS media files (${(
-          Math.max(gridfs.totalBytes, mongoStats.mediaGridFsBytes) /
+          (gridfs.totalBytes || 0) /
           (1024 * 1024)
         ).toFixed(2)} MB) to Cloudinary without data loss...`
       );
