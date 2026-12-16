@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Card, CardHeader, Badge, ProgressBar, Button } from "../components/ui";
 import { aiAgents } from "../data/mockData";
 import { api } from "../lib/api";
+import { useWorkspaceSync } from "../lib/useWorkspaceSync";
 import { Bot, Zap, Brain, Sparkles, CheckCircle2, AlertTriangle, Search, FileEdit, Shield } from "lucide-react";
 
 export function AIAgents() {
@@ -25,6 +26,10 @@ export function AIAgents() {
   useEffect(() => {
     loadAll().catch(() => {});
   }, []);
+
+  useWorkspaceSync(["ai", "posts", "clients"], () => {
+    loadAll().catch(() => {});
+  });
 
   async function handleRunAgent(agentId: string) {
     setBusy(agentId);

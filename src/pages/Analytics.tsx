@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Card, CardHeader, Badge, ProgressBar, PlatformIcon, Button } from "../components/ui";
 import { api } from "../lib/api";
+import { useWorkspaceSync } from "../lib/useWorkspaceSync";
 import { TrendingUp, Users, Eye, Heart, Sparkles, FileDown, FileText, CheckCircle2 } from "lucide-react";
 
 export function Analytics() {
@@ -24,6 +25,10 @@ export function Analytics() {
   useEffect(() => {
     loadAll().catch(() => {});
   }, [selectedClient, reportMonth]);
+
+  useWorkspaceSync(["posts", "clients", "publishing"], () => {
+    loadAll(selectedClient, reportMonth).catch(() => {});
+  });
 
   function downloadFile(filename: string, content: string, type = "text/plain;charset=utf-8;") {
     const blob = new Blob([content], { type });

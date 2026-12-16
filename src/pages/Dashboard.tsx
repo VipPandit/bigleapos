@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Card, CardHeader, Badge, ProgressBar, PlatformIcon } from "../components/ui";
 import { api } from "../lib/api";
+import { useWorkspaceSync } from "../lib/useWorkspaceSync";
 import { Users, FileText, Send, Clock, ArrowRight, Sparkles, Image as ImageIcon, Calendar, FolderKanban, Database, UploadCloud, AlertTriangle, RefreshCw } from "lucide-react";
 
 function formatMb(bytes = 0) {
@@ -50,6 +51,11 @@ export function Dashboard({
       refreshStorage();
     }
   }, [isAdmin]);
+
+  useWorkspaceSync(["*"], () => {
+    api.getDashboard().then(setData).catch(() => {});
+    if (isAdmin) void refreshStorage();
+  });
 
   useEffect(() => {
     if (!isAdmin || !cloudStatus?.migration?.inProgress) return;

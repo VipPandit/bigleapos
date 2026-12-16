@@ -1,5 +1,5 @@
 import { createContext, ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { api, apiUrl, getAuthToken } from "../lib/api";
+import { api, apiUrl, getAuthToken, getTabId } from "../lib/api";
 import {
   ChromeNotifState,
   getChromeNotifStatus,
@@ -49,6 +49,12 @@ export interface RemoteCallPeer {
   videoOff?: boolean;
 }
 
+export interface TypingUserInfo {
+  userId: string;
+  userName: string;
+  expiresAt: number;
+}
+
 const RTC_CONFIG: RTCConfiguration = {
   iceServers: [
     { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] },
@@ -86,6 +92,8 @@ interface ChatContextValue {
   setActiveChannelId: (id: string) => void;
   openDirectChat: (targetUser: { id: string; name: string; role?: string; jobTitle?: string }) => Promise<void>;
   messages: any[];
+  typingByChannel: Record<string, TypingUserInfo[]>;
+  sendTypingStatus: (channelId: string, isTyping: boolean) => void;
   loadingMsgs: boolean;
   sseConnected: boolean;
   chromeStatus: { state: ChromeNotifState; isSecure: boolean; localhostUrl: string };
@@ -147,6 +155,7 @@ export function ChatProvider({
   const [activeChannelId, setActiveChannelId] = useState<string>("ch-general");
   const [messagesByChannel, setMessagesByChannel] = useState<Record<string, any[]>>({});
   const [loadingChannelId, setLoadingChannelId] = useState<string>("");
+  const [typingByChannel, setTypingByChannel] = useState<Record<string, TypingUserInfo[]>>({});
   const [sseConnected, setSseConnected] = useState(false);
   const [chromeStatus, setChromeStatus] = useState(() => getChromeNotifStatus());
   const [soundMuted, setSoundMutedState] = useState(() => isSoundMuted());
@@ -180,6 +189,36 @@ export function ChatProvider({
   const sseConnectedRef = useRef(false);
   const skipLoadForChannelRef = useRef<string>("");
   const messagesCacheRef = useRef<Record<string, any[]>>({});
+  const lastTypingSentRef = useRef<{ channelId: string; at: number; isTyping: boolean }>({
+    channelId: "",
+    at: 0,
+    isTyping: false,
+  });
+  const typingIdleTimerRef = useRef<number | null>(null);
+
+  function sendTypingStatus(channelId: string, isTyping: boolean) {
+    if (!channelId || !user?.id) return;
+    const now = Date.now();
+    if (typingIdleTimerRef.current) {
+      window.clearTimeout(typingIdleTimerRef.current);
+      typingIdleTimerRef.current = null;
+    }
+
+    if (isTyping) {
+      const prev = lastTypingSentRef.current;
+      if (!prev.isTyping || prev.channelId !== channelId || now - prev.at >= 1800) {
+        lastTypingSentRef.current = { channelId, at: now, isTyping: true };
+        api.sendTyping(channelId, true).catch(() => {});
+      }
+      typingIdleTimerRef.current = window.setTimeout(() => {
+        lastTypingSentRef.current = { channelId, at: Date.now(), isTyping: false };
+        api.sendTyping(channelId, false).catch(() => {});
+      }, 3200);
+    } else if (lastTypingSentRef.current.isTyping) {
+      lastTypingSentRef.current = { channelId, at: now, isTyping: false };
+      api.sendTyping(channelId, false).catch(() => {});
+    }
+  }
 
   useEffect(() => {
     messagesCacheRef.current = messagesByChannel;
@@ -1028,6 +1067,8 @@ export function ChatProvider({
       if (idx !== -1) {
         return prev.map((c) => (c.id === dmId ? { ...c, unreadCount: 0 } : c));
       }
+      const selfOnline = teamUsers.find((u) => String(u.id) === String(user.id))?.online ?? true;
+      const peerOnline = teamUsers.find((u) => String(u.id) === String(targetUser.id))?.online ?? false;
       const optimisticChannel = {
         id: dmId,
         name: targetUser.name,
@@ -1040,8 +1081,8 @@ export function ChatProvider({
         unreadCount: 0,
         memberCount: 2,
         members: [
-          { id: String(user.id), name: user.name, role: user.role, jobTitle: user.jobTitle || "Team Member" },
-          { id: String(targetUser.id), name: targetUser.name, role: targetUser.role || "user", jobTitle: targetUser.jobTitle || "Team Member" },
+          { id: String(user.id), name: user.name, role: user.role, jobTitle: user.jobTitle || "Team Member", online: selfOnline },
+          { id: String(targetUser.id), name: targetUser.name, role: targetUser.role || "user", jobTitle: targetUser.jobTitle || "Team Member", online: peerOnline },
         ],
       };
       return [...prev, optimisticChannel];
@@ -1101,15 +1142,91 @@ export function ChatProvider({
     navigator.serviceWorker?.addEventListener?.("message", onSwMsg);
 
     const token = getAuthToken();
+    const tabId = getTabId();
     let es: EventSource | null = null;
-    if (token && typeof EventSource !== "undefined") {
-      es = new EventSource(apiUrl(`/api/chat/stream?token=${encodeURIComponent(token)}`));
-      es.addEventListener("connected", () => setSseConnected(true));
+    let bootstrapSyncTimer: number | null = null;
+
+    const syncOnlineIdsSnapshot = (onlineIdsRaw: any[]) => {
+      if (!Array.isArray(onlineIdsRaw)) return;
+      const onlineSet = new Set(onlineIdsRaw.map(String));
+      setTeamUsers((prev) =>
+        prev.map((u) => ({
+          ...u,
+          online: onlineSet.has(String(u.id)) || String(u.id) === String(user.id),
+        }))
+      );
+      setChannels((prev) =>
+        prev.map((c) => {
+          if (!Array.isArray(c.members)) return c;
+          return {
+            ...c,
+            members: c.members.map((m: any) => ({
+              ...m,
+              online: onlineSet.has(String(m.id)) || String(m.id) === String(user.id),
+            })),
+          };
+        })
+      );
+    };
+
+    const connectSse = () => {
+      if (!token || typeof EventSource === "undefined") return;
+      if (es && es.readyState !== EventSource.CLOSED) return;
+      if (es) es.close();
+      es = new EventSource(
+        apiUrl(`/api/chat/stream?token=${encodeURIComponent(token)}&tabId=${encodeURIComponent(tabId)}`)
+      );
+      es.addEventListener("connected", (ev: MessageEvent) => {
+        setSseConnected(true);
+        try {
+          const payload = JSON.parse(ev.data || "{}");
+          if (Array.isArray(payload?.onlineUserIds)) {
+            syncOnlineIdsSnapshot(payload.onlineUserIds);
+          }
+        } catch {}
+      });
+      es.addEventListener("chat_typing", (ev: MessageEvent) => {
+        try {
+          const payload = JSON.parse(ev.data || "{}");
+          const cid = String(payload?.channelId || "");
+          const uid = String(payload?.userId || "");
+          const uname = String(payload?.userName || "Team");
+          const isTyping = Boolean(payload?.isTyping);
+          if (!cid || !uid || uid === String(user.id)) return;
+          setTypingByChannel((prev) => {
+            const list = (prev[cid] || []).filter((t) => t.userId !== uid && t.expiresAt > Date.now());
+            const nextList = isTyping ? [...list, { userId: uid, userName: uname, expiresAt: Date.now() + 4200 }] : list;
+            return { ...prev, [cid]: nextList };
+          });
+        } catch {}
+      });
+      es.addEventListener("workspace_updated", (ev: MessageEvent) => {
+        try {
+          const detail = JSON.parse(ev.data || "{}");
+          window.dispatchEvent(new CustomEvent("bigleap:workspace-updated", { detail }));
+          const ent = String(detail?.entity || "");
+          if (ent === "users" || ent === "clients" || ent === "chat") {
+            if (bootstrapSyncTimer) window.clearTimeout(bootstrapSyncTimer);
+            bootstrapSyncTimer = window.setTimeout(() => {
+              bootstrapSyncTimer = null;
+              void refreshBootstrap();
+            }, 350);
+          }
+        } catch {}
+      });
       es.addEventListener("chat_message", (ev: MessageEvent) => {
         try {
           const payload = JSON.parse(ev.data);
           const msg = payload?.message;
           if (!msg) return;
+          const senderUid = String(msg.senderUserId || "");
+          if (senderUid && payload.channelId) {
+            setTypingByChannel((prev) => {
+              const list = prev[payload.channelId];
+              if (!list || list.length === 0) return prev;
+              return { ...prev, [payload.channelId]: list.filter((t) => t.userId !== senderUid) };
+            });
+          }
 
           if (payload.channelId === activeChannelRef.current && chatVisibleRef.current) {
             appendMessage(msg);
@@ -1240,7 +1357,66 @@ export function ChatProvider({
         } catch { }
       });
       es.onerror = () => setSseConnected(false);
-    }
+    };
+
+    connectSse();
+    api.sendPresence(true).then((r) => {
+      if (Array.isArray(r?.onlineUserIds)) syncOnlineIdsSnapshot(r.onlineUserIds);
+    }).catch(() => {});
+
+    // Keep presence fresh every 18s & drop expired typing indicators every 1s
+    const presenceInterval = setInterval(() => {
+      api.sendPresence(true).then((r) => {
+        if (Array.isArray(r?.onlineUserIds)) syncOnlineIdsSnapshot(r.onlineUserIds);
+      }).catch(() => {});
+      if (!es || es.readyState === EventSource.CLOSED) {
+        connectSse();
+      }
+    }, 18000);
+
+    const typingPruneInterval = setInterval(() => {
+      const now = Date.now();
+      setTypingByChannel((prev) => {
+        let changed = false;
+        const next: Record<string, TypingUserInfo[]> = {};
+        for (const [cid, list] of Object.entries(prev)) {
+          const filtered = list.filter((t) => t.expiresAt > now);
+          if (filtered.length !== list.length) changed = true;
+          if (filtered.length > 0) next[cid] = filtered;
+        }
+        return changed ? next : prev;
+      });
+    }, 1000);
+
+    const onVisibilityWake = () => {
+      if (document.visibilityState === "visible") {
+        api.sendPresence(true).then((r) => {
+          if (Array.isArray(r?.onlineUserIds)) syncOnlineIdsSnapshot(r.onlineUserIds);
+        }).catch(() => {});
+        connectSse();
+        void refreshBootstrap();
+      }
+    };
+    const onNetworkOnline = () => {
+      api.sendPresence(true).catch(() => {});
+      connectSse();
+      void refreshBootstrap();
+    };
+    const sendOfflineBeacon = () => {
+      const t = getAuthToken();
+      if (!t || typeof navigator.sendBeacon !== "function") return;
+      try {
+        navigator.sendBeacon(
+          apiUrl(`/api/chat/presence?token=${encodeURIComponent(t)}`),
+          new Blob([JSON.stringify({ tabId, online: false })], { type: "application/json" })
+        );
+      } catch {}
+    };
+
+    document.addEventListener("visibilitychange", onVisibilityWake);
+    window.addEventListener("online", onNetworkOnline);
+    window.addEventListener("pagehide", sendOfflineBeacon);
+    window.addEventListener("beforeunload", sendOfflineBeacon);
 
     const fallbackInterval = setInterval(() => {
       if (sseConnectedRef.current && !chatVisibleRef.current) return;
@@ -1261,6 +1437,14 @@ export function ChatProvider({
     return () => {
       es?.close();
       clearInterval(fallbackInterval);
+      clearInterval(presenceInterval);
+      clearInterval(typingPruneInterval);
+      if (bootstrapSyncTimer) window.clearTimeout(bootstrapSyncTimer);
+      if (typingIdleTimerRef.current) window.clearTimeout(typingIdleTimerRef.current);
+      document.removeEventListener("visibilitychange", onVisibilityWake);
+      window.removeEventListener("online", onNetworkOnline);
+      window.removeEventListener("pagehide", sendOfflineBeacon);
+      window.removeEventListener("beforeunload", sendOfflineBeacon);
       window.removeEventListener("pointerdown", unlockOnGesture);
       window.removeEventListener("keydown", unlockOnGesture);
       window.removeEventListener("bigleap:chrome-status", syncChromeStatus);
@@ -1331,6 +1515,8 @@ export function ChatProvider({
         setActiveChannelId,
         openDirectChat,
         messages,
+        typingByChannel,
+        sendTypingStatus,
         loadingMsgs,
         sseConnected,
         chromeStatus,

@@ -108,11 +108,21 @@ export default function App() {
       const next = (ev as CustomEvent)?.detail;
       if (next?.id) setUser(next);
     };
+    const onWorkspaceUserChange = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (detail?.entity === "users" && getAuthToken()) {
+        api.getMe().then((res) => {
+          if (res?.user) setUser(res.user);
+        }).catch(() => {});
+      }
+    };
     window.addEventListener("bigleap:unauthorized", onUnauthorized);
     window.addEventListener("bigleap:user-updated", onUserUpdated);
+    window.addEventListener("bigleap:workspace-updated", onWorkspaceUserChange);
     return () => {
       window.removeEventListener("bigleap:unauthorized", onUnauthorized);
       window.removeEventListener("bigleap:user-updated", onUserUpdated);
+      window.removeEventListener("bigleap:workspace-updated", onWorkspaceUserChange);
     };
   }, []);
 

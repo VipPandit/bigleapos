@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Card, PlatformIcon, Button } from "../components/ui";
 import { PostModal } from "../components/PostModal";
 import { api } from "../lib/api";
+import { useWorkspaceSync } from "../lib/useWorkspaceSync";
 import { MessageSquare, Calendar, User, Plus, Pencil, Trash2 } from "lucide-react";
 
 const columns = [
@@ -33,6 +34,10 @@ export function Pipeline() {
   useEffect(() => {
     loadAll().catch(() => {});
   }, []);
+
+  useWorkspaceSync(["posts", "clients", "publishing", "ai"], () => {
+    loadAll().catch(() => {});
+  });
 
   async function handleGenerateDraft() {
     setBusy("draft");

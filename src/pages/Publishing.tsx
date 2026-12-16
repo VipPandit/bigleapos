@@ -3,6 +3,7 @@ import { Card, CardHeader, Badge, Button, PlatformIcon } from "../components/ui"
 import { PostModal } from "../components/PostModal";
 import { platforms } from "../data/mockData";
 import { api } from "../lib/api";
+import { useWorkspaceSync } from "../lib/useWorkspaceSync";
 import {
   Send, AlertTriangle, CheckCircle2, Clock, ExternalLink, RefreshCw,
   Plus, Key, Play, X, Radio, Pencil, Trash2, Check
@@ -85,6 +86,10 @@ export function Publishing({ user }: { user?: any }) {
     const timer = setInterval(loadAll, 10000);
     return () => clearInterval(timer);
   }, []);
+
+  useWorkspaceSync(["posts", "publishing", "clients"], () => {
+    void loadAll();
+  });
 
   function openConnectModal(platformName: string) {
     setConnectPlatform(platformName);

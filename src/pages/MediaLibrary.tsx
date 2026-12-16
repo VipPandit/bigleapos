@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Card, CardHeader, Badge, Button } from "../components/ui";
 import { api, withAuthToken } from "../lib/api";
+import { useWorkspaceSync } from "../lib/useWorkspaceSync";
 import { openImageLightbox } from "../components/ImageLightbox";
 import {
   Copy,
@@ -50,6 +51,10 @@ export function MediaLibrary() {
   useEffect(() => {
     loadAll().catch(() => {});
   }, [clientFilter, category]);
+
+  useWorkspaceSync(["posts", "clients", "ai"], () => {
+    loadAll(clientFilter, category).catch(() => {});
+  });
 
   async function handleUpload(files: FileList | null) {
     if (!files || files.length === 0 || !uploadClient) return;

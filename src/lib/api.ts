@@ -1,6 +1,52 @@
 const TOKEN_KEY = "bigleap_auth_token";
 export const API_BASE = String((import.meta as any).env?.VITE_API_BASE || "").replace(/\/+$/, "");
 
+let cachedTabId = "";
+export function getTabId(): string {
+  if (cachedTabId) return cachedTabId;
+  try {
+    const existing = sessionStorage.getItem("bigleap_tab_id");
+    if (existing) {
+      cachedTabId = existing;
+      return cachedTabId;
+    }
+    const generated = `t-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    sessionStorage.setItem("bigleap_tab_id", generated);
+    cachedTabId = generated;
+    return cachedTabId;
+  } catch {
+    cachedTabId = `t-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    return cachedTabId;
+  }
+}
+
+function detectSyncEntity(path: string): string | null {
+  const p = String(path || "");
+  if (
+    p.startsWith("/api/auth/admin/login") ||
+    p.startsWith("/api/auth/user/login") ||
+    p.startsWith("/api/auth/logout") ||
+    p.startsWith("/api/chat/typing") ||
+    p.startsWith("/api/chat/presence") ||
+    p.startsWith("/api/chat/seen") ||
+    p.startsWith("/api/chat/call/signal") ||
+    p.startsWith("/api/notifications/read")
+  ) {
+    return null;
+  }
+  if (p.startsWith("/api/clients")) return "clients";
+  if (p.startsWith("/api/posts")) return "posts";
+  if (p.startsWith("/api/pm")) return "pm";
+  if (p.startsWith("/api/tasks")) return "tasks";
+  if (p.startsWith("/api/users") || p.startsWith("/api/team") || p.startsWith("/api/auth/profile")) return "users";
+  if (p.startsWith("/api/settings")) return "settings";
+  if (p.startsWith("/api/ai")) return "ai";
+  if (p.startsWith("/api/publishing") || p.startsWith("/api/approvals")) return "publishing";
+  if (p.startsWith("/api/reels")) return "reels";
+  if (p.startsWith("/api/chat")) return "chat";
+  return "workspace";
+}
+
 export function apiUrl(path: string): string {
   if (!path) return path;
   if (/^https?:\/\//i.test(path)) return path;
@@ -59,6 +105,17 @@ export async function apiFetch<T = any>(path: string, init?: RequestInit): Promi
   }
   if (!res.ok) {
     throw new Error(data?.error || `Request failed (${res.status})`);
+  }
+  const method = String(init?.method || "GET").toUpperCase();
+  if (["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
+    const entity = detectSyncEntity(path);
+    if (entity) {
+      window.dispatchEvent(
+        new CustomEvent("bigleap:workspace-updated", {
+          detail: { entity, path, local: true, at: Date.now() },
+        })
+      );
+    }
   }
   return data as T;
 }
@@ -709,6 +766,16 @@ export const api = {
     }
     return data as { ok: boolean; message: any; attachments: any[] };
   },
+  sendPresence: (online: boolean) =>
+    apiFetch<{ ok: boolean; online: boolean; onlineUserIds: string[] }>("/api/chat/presence", {
+      method: "POST",
+      body: JSON.stringify({ tabId: getTabId(), online }),
+    }),
+  sendTyping: (channelId: string, isTyping: boolean) =>
+    apiFetch<{ ok: boolean }>("/api/chat/typing", {
+      method: "POST",
+      body: JSON.stringify({ channelId, isTyping }),
+    }),
   getNotificationFeed: () =>
     apiFetch<{ ok: boolean; notifications: any[]; unreadCount: number }>("/api/notifications/feed"),
   markNotificationsRead: (body: { all?: boolean; ids?: string[]; channelId?: string; notificationId?: string }) =>

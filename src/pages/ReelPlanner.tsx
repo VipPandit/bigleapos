@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Card, CardHeader, Badge, Button, PlatformIcon } from "../components/ui";
 import { api } from "../lib/api";
+import { useWorkspaceSync } from "../lib/useWorkspaceSync";
 import {
   CalendarPlus,
   Clapperboard,
@@ -58,6 +59,10 @@ export function ReelPlanner({ onOpenCalendar }: { onOpenCalendar?: () => void })
   useEffect(() => {
     loadAll().catch(() => {});
   }, []);
+
+  useWorkspaceSync(["reels", "posts", "clients"], () => {
+    loadAll().catch(() => {});
+  });
 
   async function handleGenerate(e: React.FormEvent) {
     e.preventDefault();

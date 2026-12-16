@@ -4,6 +4,7 @@ import { AccountProfileModal } from "../components/AccountProfileModal";
 import { EmbeddedTeamChat } from "../components/TeamChatWidget";
 import { useOptionalTeamChat } from "../context/ChatContext";
 import { api, withAuthToken } from "../lib/api";
+import { useWorkspaceSync } from "../lib/useWorkspaceSync";
 import {
   getChromeNotifStatus,
   requestChromeNotifPermission,
@@ -225,6 +226,11 @@ export function ProjectManagement({
       window.removeEventListener("bigleap:chrome-status", onChromeStatus);
     };
   }, []);
+
+  useWorkspaceSync(["pm", "tasks", "clients", "users", "posts", "publishing"], () => {
+    void loadPmData();
+    void loadNotifications();
+  });
 
   const assigneeOptions = useMemo(() => {
     const names = new Set<string>();

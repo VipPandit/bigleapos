@@ -1,21 +1,45 @@
 import crypto from "node:crypto";
 import { ChatChannel, User, UserNotification } from "../models/index.js";
 
-// Map<userId, Set<express.Response>>
+// Map<userId, Set<{ res: express.Response, tabId: string, lastPingMs: number }>>
 const sseClientsByUser = new Map();
+// Map<userId, Map<tabId, number>> for tabs actively heartbeating even while SSE reconnects
+const activeHeartbeatsByUser = new Map();
+
+function hasActiveTabs(uid) {
+  const sseBucket = sseClientsByUser.get(uid);
+  const now = Date.now();
+  if (sseBucket) {
+    for (const entry of sseBucket) {
+      if (!entry.res.writableEnded && !entry.res.destroyed && now - entry.lastPingMs <= 50000) {
+        return true;
+      }
+    }
+  }
+  const hbBucket = activeHeartbeatsByUser.get(uid);
+  if (hbBucket) {
+    for (const ts of hbBucket.values()) {
+      if (now - ts <= 45000) return true;
+    }
+  }
+  return false;
+}
 
 export function isUserOnline(userId) {
   const uid = String(userId || "");
-  const bucket = uid ? sseClientsByUser.get(uid) : null;
-  return Boolean(bucket && bucket.size > 0);
+  if (!uid) return false;
+  return hasActiveTabs(uid);
 }
 
 export function getOnlineUserIds() {
-  const ids = [];
-  for (const [uid, bucket] of sseClientsByUser.entries()) {
-    if (bucket && bucket.size > 0) ids.push(uid);
+  const ids = new Set();
+  for (const uid of sseClientsByUser.keys()) {
+    if (hasActiveTabs(uid)) ids.add(uid);
   }
-  return ids;
+  for (const uid of activeHeartbeatsByUser.keys()) {
+    if (hasActiveTabs(uid)) ids.add(uid);
+  }
+  return Array.from(ids);
 }
 
 export async function recordUserLastSeen(userId, online = null) {
@@ -35,35 +59,141 @@ export async function recordUserLastSeen(userId, online = null) {
   return nowIso;
 }
 
-export function addSseClient(userId, res) {
+export function touchUserPresence(userId, { tabId = "", online = true } = {}) {
+  const uid = String(userId || "");
+  if (!uid) return false;
+  const cleanTab = String(tabId || "default");
+  const wasOnline = hasActiveTabs(uid);
+
+  if (online) {
+    const now = Date.now();
+    if (!activeHeartbeatsByUser.has(uid)) {
+      activeHeartbeatsByUser.set(uid, new Map());
+    }
+    activeHeartbeatsByUser.get(uid).set(cleanTab, now);
+    const sseBucket = sseClientsByUser.get(uid);
+    if (sseBucket) {
+      for (const entry of sseBucket) {
+        if (!tabId || entry.tabId === cleanTab) {
+          entry.lastPingMs = now;
+        }
+      }
+    }
+    if (!wasOnline) {
+      void recordUserLastSeen(uid, true);
+    }
+    return true;
+  }
+
+  // Immediate explicit offline (tab close / sendBeacon)
+  const hbBucket = activeHeartbeatsByUser.get(uid);
+  if (hbBucket) {
+    if (tabId) hbBucket.delete(cleanTab);
+    else hbBucket.clear();
+    if (hbBucket.size === 0) activeHeartbeatsByUser.delete(uid);
+  }
+  const sseBucket = sseClientsByUser.get(uid);
+  if (sseBucket) {
+    for (const entry of Array.from(sseBucket)) {
+      if (!tabId || entry.tabId === cleanTab) {
+        sseBucket.delete(entry);
+        try {
+          entry.res.end();
+        } catch {}
+      }
+    }
+    if (sseBucket.size === 0) sseClientsByUser.delete(uid);
+  }
+  const stillOnline = hasActiveTabs(uid);
+  if (wasOnline && !stillOnline) {
+    void recordUserLastSeen(uid, false);
+  }
+  return stillOnline;
+}
+
+export function disconnectUserPresence(userId) {
+  touchUserPresence(userId, { tabId: "", online: false });
+}
+
+export function addSseClient(userId, res, tabId = "") {
   const uid = String(userId || "");
   if (!uid) return () => {};
+  const cleanTab = String(tabId || `tab-${Date.now().toString(36)}`);
   if (!sseClientsByUser.has(uid)) {
     sseClientsByUser.set(uid, new Set());
   }
   const bucket = sseClientsByUser.get(uid);
-  const wasOffline = bucket.size === 0;
-  bucket.add(res);
-  if (wasOffline) {
+  const wasOnline = hasActiveTabs(uid);
+  const entry = { res, tabId: cleanTab, lastPingMs: Date.now() };
+  bucket.add(entry);
+
+  if (!activeHeartbeatsByUser.has(uid)) {
+    activeHeartbeatsByUser.set(uid, new Map());
+  }
+  activeHeartbeatsByUser.get(uid).set(cleanTab, Date.now());
+
+  if (!wasOnline) {
     void recordUserLastSeen(uid, true);
   }
 
   return () => {
-    bucket.delete(res);
+    bucket.delete(entry);
     if (bucket.size === 0) {
       sseClientsByUser.delete(uid);
+    }
+    const hb = activeHeartbeatsByUser.get(uid);
+    if (hb) {
+      hb.delete(cleanTab);
+      if (hb.size === 0) activeHeartbeatsByUser.delete(uid);
+    }
+    if (!hasActiveTabs(uid)) {
       void recordUserLastSeen(uid, false);
     }
   };
+}
+
+// Reap stale / half-open proxy SSE sockets every 15s so dropped WiFi / crashed tabs go Offline promptly
+const presenceSweepInterval = setInterval(() => {
+  const now = Date.now();
+  const affectedUsers = new Set();
+  for (const [uid, bucket] of sseClientsByUser.entries()) {
+    for (const entry of Array.from(bucket)) {
+      if (entry.res.writableEnded || entry.res.destroyed || now - entry.lastPingMs > 50000) {
+        bucket.delete(entry);
+        try {
+          entry.res.end();
+        } catch {}
+        affectedUsers.add(uid);
+      }
+    }
+    if (bucket.size === 0) sseClientsByUser.delete(uid);
+  }
+  for (const [uid, hbBucket] of activeHeartbeatsByUser.entries()) {
+    for (const [tab, ts] of Array.from(hbBucket.entries())) {
+      if (now - ts > 45000) {
+        hbBucket.delete(tab);
+        affectedUsers.add(uid);
+      }
+    }
+    if (hbBucket.size === 0) activeHeartbeatsByUser.delete(uid);
+  }
+  for (const uid of affectedUsers) {
+    if (!hasActiveTabs(uid)) {
+      void recordUserLastSeen(uid, false);
+    }
+  }
+}, 15000);
+if (typeof presenceSweepInterval.unref === "function") {
+  presenceSweepInterval.unref();
 }
 
 export function pushToUsers(userIds, eventName, payload) {
   const frame = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
   if (userIds === "*") {
     for (const bucket of sseClientsByUser.values()) {
-      for (const res of bucket) {
+      for (const entry of bucket) {
         try {
-          res.write(frame);
+          entry.res.write(frame);
         } catch {}
       }
     }
@@ -74,12 +204,20 @@ export function pushToUsers(userIds, eventName, payload) {
   for (const uid of targetIds) {
     const bucket = sseClientsByUser.get(uid);
     if (!bucket) continue;
-    for (const res of bucket) {
+    for (const entry of bucket) {
       try {
-        res.write(frame);
+        entry.res.write(frame);
       } catch {}
     }
   }
+}
+
+export function emitWorkspaceUpdate(entity, detail = {}) {
+  pushToUsers("*", "workspace_updated", {
+    entity: String(entity || "workspace"),
+    ...detail,
+    at: new Date().toISOString(),
+  });
 }
 
 export function formatUserNotification(doc) {

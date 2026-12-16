@@ -4,6 +4,7 @@ import { PostModal } from "../components/PostModal";
 import { ImagePromptModal } from "../components/ImagePromptModal";
 import { approvalRules } from "../data/mockData";
 import { api, withAuthToken } from "../lib/api";
+import { useWorkspaceSync } from "../lib/useWorkspaceSync";
 import { openImageLightbox } from "../components/ImageLightbox";
 import { Check, X, MessageSquare, Clock, Image as ImageIcon, AlertCircle, Pencil, Trash2, Plus, Bot, Sparkles, Maximize2 } from "lucide-react";
 
@@ -26,6 +27,10 @@ export function Approvals() {
   useEffect(() => {
     loadAll().catch(() => {});
   }, []);
+
+  useWorkspaceSync(["posts", "publishing", "clients"], () => {
+    loadAll().catch(() => {});
+  });
 
   const clientApproval = posts.filter((p) => p.status === "client-approval");
   const internalApproval = posts.filter((p) => p.status === "internal-approval");

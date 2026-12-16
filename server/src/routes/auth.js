@@ -2,6 +2,7 @@ import { Router } from "express";
 import { Session, TeamMember, User } from "../models/index.js";
 import { hashPassword, verifyPassword, generateSessionToken } from "../utils/auth.js";
 import { formatUser, requireAuth, requireAdmin } from "../middleware/auth.js";
+import { disconnectUserPresence } from "../services/realtime.js";
 
 export const authRouter = Router();
 export const usersRouter = Router();
@@ -156,6 +157,7 @@ authRouter.post("/change-password", requireAuth, async (req, res, next) => {
 authRouter.post("/logout", requireAuth, async (req, res, next) => {
   try {
     await Session.deleteOne({ token: req.authToken });
+    disconnectUserPresence(req.user.id);
     res.json({ ok: true });
   } catch (err) {
     next(err);

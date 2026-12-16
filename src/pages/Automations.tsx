@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Card, CardHeader, Badge, Button } from "../components/ui";
 import { implementationPhases } from "../data/mockData";
 import { api } from "../lib/api";
+import { useWorkspaceSync } from "../lib/useWorkspaceSync";
 import {
   Play, Pause, RefreshCw, Clock, Activity, CheckCircle2, Zap,
   GitBranch, Calendar as CalIcon, Plus, Pencil, Trash2, X
@@ -21,6 +22,10 @@ export function Automations() {
   useEffect(() => {
     loadWorkflows().catch(() => {});
   }, []);
+
+  useWorkspaceSync(["publishing", "posts", "ai", "clients"], () => {
+    loadWorkflows().catch(() => {});
+  });
 
   async function handleRun(id: string) {
     await api.runWorkflow(id);

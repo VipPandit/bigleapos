@@ -13,9 +13,11 @@ import {
   ensureDefaultGeneralChannel,
   formatUserNotification,
   getChannelMemberUsers,
+  getOnlineUserIds,
   isUserOnline,
   pushToUsers,
   recordUserLastSeen,
+  touchUserPresence,
 } from "../services/realtime.js";
 import {
   deleteGridFsFiles,
@@ -178,8 +180,16 @@ chatRouter.get("/stream", (req, res) => {
     res.flushHeaders();
   }
 
-  res.write(`event: connected\ndata: ${JSON.stringify({ ok: true, userId: req.user.id, now: new Date().toISOString() })}\n\n`);
-  const remove = addSseClient(req.user.id, res);
+  const tabId = String(req.query.tabId || "");
+  const remove = addSseClient(req.user.id, res, tabId);
+  res.write(
+    `event: connected\ndata: ${JSON.stringify({
+      ok: true,
+      userId: String(req.user.id),
+      onlineUserIds: getOnlineUserIds(),
+      now: new Date().toISOString(),
+    })}\n\n`
+  );
   const keepAlive = setInterval(() => {
     try {
       res.write(`: ping ${Date.now()}\n\n`);
@@ -190,6 +200,56 @@ chatRouter.get("/stream", (req, res) => {
     clearInterval(keepAlive);
     remove();
   });
+});
+
+// Explicit heartbeat / tab-close beacon for accurate real-time Online & Offline presence
+chatRouter.post("/presence", (req, res) => {
+  let body = req.body;
+  if (typeof body === "string") {
+    try {
+      body = JSON.parse(body);
+    } catch {
+      body = {};
+    }
+  }
+  const tabId = String(body?.tabId || req.query.tabId || "");
+  const online = body?.online !== false;
+  touchUserPresence(req.user.id, { tabId, online });
+  res.json({ ok: true, online: isUserOnline(req.user.id), onlineUserIds: getOnlineUserIds() });
+});
+
+// Real-time typing indicator broadcast ("typing..." in place of Online/Offline)
+chatRouter.post("/typing", async (req, res, next) => {
+  try {
+    const channelId = String(req.body?.channelId || "").trim();
+    const isTyping = Boolean(req.body?.isTyping);
+    if (!channelId) {
+      return res.status(400).json({ error: "channelId is required" });
+    }
+    if (channelId === "ch-general") {
+      await ensureDefaultGeneralChannel();
+    }
+    const ch = await ChatChannel.findOne({ id: channelId }).lean();
+    if (!ch) return res.status(404).json({ error: "Channel not found" });
+    if (!(await canUserAccessChannel(req.user, ch))) {
+      return res.status(403).json({ error: "Access denied for this channel" });
+    }
+
+    const recipients = await getChannelMemberUsers(ch);
+    const otherIds = recipients.map((u) => String(u._id)).filter((id) => id !== String(req.user.id));
+    if (otherIds.length > 0) {
+      pushToUsers(otherIds, "chat_typing", {
+        channelId: ch.id,
+        userId: String(req.user.id),
+        userName: req.user.name || "Team",
+        isTyping,
+        at: new Date().toISOString(),
+      });
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
 });
 
 // Bootstrap channels, team directory, projects & unread counts
@@ -569,6 +629,16 @@ async function publishChannelMessage({
   const formattedMsg = formatMessage(created);
   const recipients = await getChannelMemberUsers(channel);
   const recipientIds = recipients.map((u) => String(u._id));
+  const otherTypingClearIds = recipientIds.filter((id) => id !== String(actorUser.id));
+  if (otherTypingClearIds.length > 0) {
+    pushToUsers(otherTypingClearIds, "chat_typing", {
+      channelId: channel.id,
+      userId: String(actorUser.id),
+      userName: actorUser.name || "Team",
+      isTyping: false,
+      at: nowIso,
+    });
+  }
 
   pushToUsers(recipientIds, "chat_message", {
     channelId: channel.id,

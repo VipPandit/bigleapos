@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Card, CardHeader, Badge, Button } from "../components/ui";
 import { api } from "../lib/api";
+import { useWorkspaceSync } from "../lib/useWorkspaceSync";
 import { Plus, Pencil, Trash2, Shield, Users as UsersIcon, X, Check, Eye, EyeOff } from "lucide-react";
 
 export function UsersPage({ currentUser }: { currentUser: any }) {
@@ -30,6 +31,10 @@ export function UsersPage({ currentUser }: { currentUser: any }) {
   useEffect(() => {
     loadAll().catch((e) => setNotice({ type: "err", text: e.message }));
   }, []);
+
+  useWorkspaceSync(["users", "clients"], () => {
+    loadAll().catch(() => {});
+  });
 
   function openAdd() {
     setEditing(null);

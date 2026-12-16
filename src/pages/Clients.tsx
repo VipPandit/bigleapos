@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Card, CardHeader, Badge, Button, PlatformIcon, ProgressBar } from "../components/ui";
 import { clientBrainFolders, platforms as allPlatforms } from "../data/mockData";
 import { api, withAuthToken } from "../lib/api";
+import { useWorkspaceSync } from "../lib/useWorkspaceSync";
 import { openImageLightbox } from "../components/ImageLightbox";
 import { PostModal } from "../components/PostModal";
 import { ImagePromptModal } from "../components/ImagePromptModal";
@@ -276,8 +277,8 @@ export function Clients({
     }
   }, [initialProjectId]);
 
-  async function loadWorkspace(targetProjectId?: string | null) {
-    setLoading(true);
+  async function loadWorkspace(targetProjectId?: string | null, silent = false) {
+    if (!silent) setLoading(true);
     try {
       const [cRes, pRes, pubRes, tRes, aRes] = await Promise.all([
         api.getClients(),
@@ -303,15 +304,19 @@ export function Clients({
         onProjectChange?.(null);
       }
     } catch (err) {
-      showError(err);
+      if (!silent) showError(err);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }
 
   useEffect(() => {
     loadWorkspace();
   }, []);
+
+  useWorkspaceSync(["clients", "posts", "tasks", "pm", "users", "publishing", "ai"], () => {
+    void loadWorkspace(undefined, true);
+  });
 
   useEffect(() => {
     if (!openedProjectId) return;

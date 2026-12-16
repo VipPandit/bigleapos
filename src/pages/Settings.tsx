@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Card, CardHeader, Badge, Button } from "../components/ui";
 import { platforms } from "../data/mockData";
 import { api } from "../lib/api";
+import { useWorkspaceSync } from "../lib/useWorkspaceSync";
 import {
   Key,
   Shield,
@@ -80,6 +81,12 @@ export function Settings() {
   useEffect(() => {
     loadSettings().catch(() => {});
   }, []);
+
+  useWorkspaceSync(["settings", "users"], () => {
+    api.getTeam().then((r) => setTeamMembers(r.teamMembers || [])).catch(() => {});
+    api.getAiUsage().then((u) => setUsage(u)).catch(() => {});
+    void refreshCloudStatus();
+  });
 
   useEffect(() => {
     if (!cloudStatus?.migration?.inProgress) return;

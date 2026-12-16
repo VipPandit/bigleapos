@@ -165,6 +165,8 @@ export function TeamChatPanel({
   onSelectChannel,
   onOpenDirectChat,
   messages,
+  typingByChannel = {},
+  onTypingChange,
   loadingMsgs,
   sseConnected,
   chromeStatus,
@@ -190,6 +192,8 @@ export function TeamChatPanel({
   onSelectChannel: (id: string) => void;
   onOpenDirectChat: (targetUser: { id: string; name: string; role?: string; jobTitle?: string }) => Promise<void> | void;
   messages: any[];
+  typingByChannel?: Record<string, Array<{ userId: string; userName: string }>>;
+  onTypingChange?: (channelId: string, isTyping: boolean) => void;
   loadingMsgs: boolean;
   sseConnected: boolean;
   chromeStatus: { state: ChromeNotifState; isSecure: boolean; localhostUrl: string };
@@ -292,6 +296,19 @@ export function TeamChatPanel({
       return Boolean(liveUser?.online ?? m.online);
     }).length;
   }, [activeChannel?.members, teamUsers]);
+
+  const activeChannelTypers = useMemo(() => {
+    const cid = activeChannel?.id;
+    if (!cid) return [];
+    return (typingByChannel?.[cid] || []).filter((t) => String(t.userId) !== String(user?.id));
+  }, [typingByChannel, activeChannel?.id, user?.id]);
+
+  const activeChannelTypingText = useMemo(() => {
+    if (activeChannelTypers.length === 0) return "";
+    if (activeChannel?.type === "dm") return "typing...";
+    if (activeChannelTypers.length === 1) return `${activeChannelTypers[0].userName} is typing...`;
+    return `${activeChannelTypers[0].userName} & ${activeChannelTypers.length - 1} other typing...`;
+  }, [activeChannelTypers, activeChannel?.type]);
 
   const sortedChannels = useMemo(() => {
     return [...channels].sort((a, b) => {
@@ -739,6 +756,7 @@ export function TeamChatPanel({
       try {
         const res = await api.editChatMessage(editingMsg.id, text);
         setDraft("");
+        onTypingChange?.(activeChannel.id, false);
         setEditingMsg(null);
         setEmojiOpen(false);
         setMentionState(null);
@@ -764,6 +782,7 @@ export function TeamChatPanel({
         res = await api.sendChannelMessage(activeChannel.id, { text, replyTo: replyingTo });
       }
       setDraft("");
+      onTypingChange?.(activeChannel.id, false);
       setPendingFiles([]);
       setReplyingTo(null);
       setEmojiOpen(false);
@@ -1053,12 +1072,17 @@ export function TeamChatPanel({
                   const active = existingDm && activeChannel?.id === existingDm.id;
                   const unread = Number(existingDm?.unreadCount) || 0;
                   const presence = formatWhatsAppPresence(Boolean(u.online));
+                  const pair = [String(user?.id || ""), String(u.id)].sort();
+                  const dmChannelId = existingDm?.id || `dm-${pair[0]}-${pair[1]}`;
+                  const isTypingInDm = (typingByChannel?.[dmChannelId] || []).some(
+                    (t) => String(t.userId) === String(u.id)
+                  );
                   return (
                     <button
                       key={u.id}
                       type="button"
                       onClick={() => handleOpenDm(u)}
-                      title={presence.label}
+                      title={isTypingInDm ? "typing..." : presence.label}
                       className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg transition-colors ${
                         active
                           ? "bg-sky-600/25 text-white font-semibold"
@@ -1070,7 +1094,7 @@ export function TeamChatPanel({
                       <div className="min-w-0 text-left flex items-center gap-2 pr-2">
                         <span
                           className={`h-2 w-2 rounded-full shrink-0 ${
-                            presence.isOnline
+                            isTypingInDm || presence.isOnline
                               ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.85)]"
                               : "bg-slate-500"
                           }`}
@@ -1080,11 +1104,17 @@ export function TeamChatPanel({
                             <span className="truncate">{u.name}</span>
                           </div>
                           <div className="text-[10px] truncate max-w-[155px] flex items-center gap-1">
-                            <span className={presence.isOnline ? "text-emerald-400 font-semibold" : "text-slate-400"}>
-                              {presence.shortLabel}
-                            </span>
-                            {existingDm?.lastMessageText && (
-                              <span className="text-slate-400 truncate">• {existingDm.lastMessageText}</span>
+                            {isTypingInDm ? (
+                              <span className="text-emerald-400 font-semibold animate-pulse">typing...</span>
+                            ) : (
+                              <>
+                                <span className={presence.isOnline ? "text-emerald-400 font-semibold" : "text-slate-400"}>
+                                  {presence.shortLabel}
+                                </span>
+                                {existingDm?.lastMessageText && (
+                                  <span className="text-slate-400 truncate">• {existingDm.lastMessageText}</span>
+                                )}
+                              </>
                             )}
                           </div>
                         </div>
@@ -1133,15 +1163,19 @@ export function TeamChatPanel({
                 <div className="text-[10px] inline-flex items-center gap-1.5 truncate max-w-full">
                   <span
                     className={`h-2 w-2 rounded-full shrink-0 ${
-                      activeDmPresence.isOnline ? "bg-emerald-400 animate-pulse" : "bg-slate-400"
+                      activeChannelTypers.length > 0 || activeDmPresence.isOnline
+                        ? "bg-emerald-400 animate-pulse"
+                        : "bg-slate-400"
                     }`}
                   />
                   <span
                     className={`truncate ${
-                      activeDmPresence.isOnline ? "text-emerald-300 font-semibold" : "text-slate-300"
+                      activeChannelTypers.length > 0 || activeDmPresence.isOnline
+                        ? "text-emerald-300 font-semibold"
+                        : "text-slate-300"
                     }`}
                   >
-                    {activeDmPresence.label}
+                    {activeChannelTypingText || activeDmPresence.label}
                   </span>
                 </div>
               ) : (
@@ -1152,8 +1186,14 @@ export function TeamChatPanel({
                 >
                   <Users className="h-3 w-3 shrink-0" />
                   <span className="truncate">
-                    {activeChannelOnlineCount > 0 ? `${activeChannelOnlineCount} online • ` : ""}
-                    {activeChannel?.memberCount || teamUsers.length} members receive Chrome alerts
+                    {activeChannelTypingText ? (
+                      <span className="text-emerald-300 font-semibold animate-pulse">{activeChannelTypingText}</span>
+                    ) : (
+                      <>
+                        {activeChannelOnlineCount > 0 ? `${activeChannelOnlineCount} online • ` : ""}
+                        {activeChannel?.memberCount || teamUsers.length} members receive Chrome alerts
+                      </>
+                    )}
                   </span>
                 </button>
               )}
@@ -2008,6 +2048,22 @@ export function TeamChatPanel({
               );
             })
           )}
+          {activeChannelTypers.length > 0 && (
+            <div className="flex justify-start">
+              <div className="px-3 py-1.5 rounded-2xl rounded-bl-sm bg-white border border-emerald-200 text-emerald-700 text-[11px] font-semibold inline-flex items-center gap-2 shadow-xs">
+                <span className="inline-flex items-center gap-0.5">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-bounce" />
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-bounce [animation-delay:150ms]" />
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-bounce [animation-delay:300ms]" />
+                </span>
+                <span>
+                  {activeChannel?.type === "dm"
+                    ? `${activeChannelTypers[0].userName} is typing...`
+                    : activeChannelTypingText}
+                </span>
+              </div>
+            </div>
+          )}
           <div ref={messagesEndRef} />
         </div>
 
@@ -2240,6 +2296,12 @@ export function TeamChatPanel({
               const val = e.target.value;
               setDraft(val);
               updateMentionTrigger(val, e.target.selectionStart ?? val.length);
+              if (activeChannel?.id && !editingMsg) {
+                onTypingChange?.(activeChannel.id, val.trim().length > 0);
+              }
+            }}
+            onBlur={() => {
+              if (activeChannel?.id) onTypingChange?.(activeChannel.id, false);
             }}
             onClick={(e) => {
               const el = e.currentTarget;

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Card, CardHeader, Badge, Button } from "../components/ui";
 import { api } from "../lib/api";
+import { useWorkspaceSync } from "../lib/useWorkspaceSync";
 import { CheckSquare, Clock, AlertTriangle, User, Plus, Pencil, Trash2, X } from "lucide-react";
 
 export function Tasks({ user }: { user?: any }) {
@@ -42,6 +43,10 @@ export function Tasks({ user }: { user?: any }) {
   useEffect(() => {
     loadTasks().catch(() => {});
   }, []);
+
+  useWorkspaceSync(["tasks", "pm", "clients", "users"], () => {
+    loadTasks().catch(() => {});
+  });
 
   async function handleToggle(t: any) {
     const nextStatus = t.status === "completed" ? "pending" : "completed";

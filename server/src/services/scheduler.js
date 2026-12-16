@@ -2,6 +2,7 @@ import cron from "node-cron";
 import { Client, Post, Task, Workflow } from "../models/index.js";
 import { dispatchPostPublish } from "./publishers/index.js";
 import { sendApprovalReminder } from "./notifications.js";
+import { emitWorkspaceUpdate } from "./realtime.js";
 
 const inProgress = new Set();
 
@@ -48,6 +49,9 @@ export async function runSchedulerTick() {
   }
 
   schedulerState.lastPublishedCount = results.filter((r) => r.status === "published").length;
+  if (results.length > 0) {
+    emitWorkspaceUpdate("posts", { source: "scheduler" });
+  }
   return {
     tickAt: schedulerState.lastTickAt,
     checkedDue: duePosts.length,

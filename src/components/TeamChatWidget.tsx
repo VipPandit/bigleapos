@@ -22,6 +22,8 @@ export function EmbeddedTeamChat() {
     setActiveChannelId,
     openDirectChat,
     messages,
+    typingByChannel,
+    sendTypingStatus,
     loadingMsgs,
     sseConnected,
     chromeStatus,
@@ -55,6 +57,8 @@ export function EmbeddedTeamChat() {
         onSelectChannel={setActiveChannelId}
         onOpenDirectChat={openDirectChat}
         messages={messages}
+        typingByChannel={typingByChannel}
+        onTypingChange={sendTypingStatus}
         loadingMsgs={loadingMsgs}
         sseConnected={sseConnected}
         chromeStatus={chromeStatus}
@@ -87,6 +91,8 @@ export function TeamChatWidget() {
     setActiveChannelId,
     openDirectChat,
     messages,
+    typingByChannel,
+    sendTypingStatus,
     loadingMsgs,
     sseConnected,
     chromeStatus,
@@ -246,6 +252,8 @@ export function TeamChatWidget() {
                 onSelectChannel={setActiveChannelId}
                 onOpenDirectChat={openDirectChat}
                 messages={messages}
+                typingByChannel={typingByChannel}
+                onTypingChange={sendTypingStatus}
                 loadingMsgs={loadingMsgs}
                 sseConnected={sseConnected}
                 chromeStatus={chromeStatus}

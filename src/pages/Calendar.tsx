@@ -4,6 +4,7 @@ import { PostModal } from "../components/PostModal";
 import { ImagePromptModal } from "../components/ImagePromptModal";
 import { monthlySchedule, platforms as allPlatforms } from "../data/mockData";
 import { api, withAuthToken } from "../lib/api";
+import { useWorkspaceSync } from "../lib/useWorkspaceSync";
 import { openImageLightbox } from "../components/ImageLightbox";
 import { ChevronLeft, ChevronRight, Plus, Sparkles, X, Pencil, Trash2, Bot, Mail, CheckCircle2, FileSpreadsheet, Download, Upload, Eye } from "lucide-react";
 
@@ -87,6 +88,10 @@ export function CalendarPage() {
   useEffect(() => {
     loadData().catch(() => {});
   }, []);
+
+  useWorkspaceSync(["posts", "clients", "publishing", "ai", "users"], () => {
+    loadData().catch(() => {});
+  });
 
   const monthName = MONTHS[monthIndex];
   const firstDay = new Date(year, monthIndex, 1).getDay();

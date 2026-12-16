@@ -16,7 +16,7 @@ import { clientsRouter } from "./routes/clients.js";
 import { workspaceRouter } from "./routes/workspace.js";
 import { pmRouter } from "./routes/pm.js";
 import { chatRouter, userNotificationsRouter } from "./routes/chat.js";
-import { ensureDefaultGeneralChannel } from "./services/realtime.js";
+import { ensureDefaultGeneralChannel, emitWorkspaceUpdate } from "./services/realtime.js";
 import { startScheduler, getSchedulerStatus, runSchedulerTick } from "./services/scheduler.js";
 import { GENERATED_IMAGES_DIR } from "./services/aiAgents.js";
 import { verifyApprovalToken } from "./services/notifications.js";
@@ -36,6 +36,51 @@ export function createApp() {
   const app = express();
   app.use(cors());
   app.use(express.json({ limit: "10mb" }));
+  app.use(express.text({ type: "text/plain", limit: "64kb" }));
+
+  // Auto-broadcast real-time workspace sync events for any successful mutation
+  // so every connected team tab auto-refreshes without manual F5 reloads.
+  app.use("/api", (req, res, next) => {
+    const method = String(req.method || "").toUpperCase();
+    if (!["POST", "PUT", "PATCH", "DELETE"].includes(method)) return next();
+
+    const p = String(req.path || "");
+    if (
+      p.startsWith("/auth/admin/login") ||
+      p.startsWith("/auth/user/login") ||
+      p.startsWith("/auth/logout") ||
+      p.startsWith("/chat/typing") ||
+      p.startsWith("/chat/presence") ||
+      p.startsWith("/chat/seen") ||
+      p.startsWith("/chat/call/signal") ||
+      p.startsWith("/notifications/read")
+    ) {
+      return next();
+    }
+
+    res.on("finish", () => {
+      if (res.statusCode < 200 || res.statusCode >= 300) return;
+      let entity = "workspace";
+      if (p.startsWith("/clients")) entity = "clients";
+      else if (p.startsWith("/posts")) entity = "posts";
+      else if (p.startsWith("/pm")) entity = "pm";
+      else if (p.startsWith("/tasks")) entity = "tasks";
+      else if (p.startsWith("/users") || p.startsWith("/team") || p.startsWith("/auth/profile")) entity = "users";
+      else if (p.startsWith("/settings")) entity = "settings";
+      else if (p.startsWith("/ai")) entity = "ai";
+      else if (p.startsWith("/publishing") || p.startsWith("/approvals")) entity = "publishing";
+      else if (p.startsWith("/reels")) entity = "reels";
+      else if (p.startsWith("/chat")) entity = "chat";
+
+      emitWorkspaceUpdate(entity, {
+        path: p,
+        method,
+        actorUserId: req.user?.id ? String(req.user.id) : "",
+      });
+    });
+
+    next();
+  });
 
   app.get("/api/health", async (req, res) => {
     const scheduler = await getSchedulerStatus().catch(() => ({}));
