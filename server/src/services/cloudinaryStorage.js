@@ -7,6 +7,17 @@ import { ChatMessage, Client, ClientFile, ContentVersion, Post, Setting } from "
 import { decryptJson } from "../utils/crypto.js";
 import { deleteGridFsFiles, getGridFsBucket } from "./gridfsBackup.js";
 
+let lastUploadError = "";
+let lastMigrationStatus = null;
+
+export function getLastMigrationStatus() {
+  return {
+    inProgress: Boolean(activeMigrationPromise),
+    lastUploadError,
+    lastRun: lastMigrationStatus,
+  };
+}
+
 export async function getCloudinaryConfig() {
   let vault = {};
   try {
@@ -147,16 +158,19 @@ export async function uploadToCloudinary({
   fd.append("public_id", resolvedPublicId);
   fd.append("signature", signature);
 
+  let res;
   try {
-    const res = await fetch(`https://api.cloudinary.com/v1_1/${cfg.cloudName}/${resourceType}/upload`, {
+    res = await fetch(`https://api.cloudinary.com/v1_1/${cfg.cloudName}/${resourceType}/upload`, {
       method: "POST",
       body: fd,
     });
     const json = await res.json().catch(() => ({}));
     if (!res.ok || !json?.secure_url) {
+      const errMsg = json?.error?.message || `Cloudinary HTTP ${res.status}`;
+      lastUploadError = `${new Date().toISOString()} (${resourceType}): ${errMsg}`;
       return {
         ok: false,
-        error: json?.error?.message || `Cloudinary HTTP ${res.status}`,
+        error: errMsg,
       };
     }
     return {
@@ -168,7 +182,9 @@ export async function uploadToCloudinary({
       format: json.format || "",
     };
   } catch (err) {
-    return { ok: false, error: err?.message || "Cloudinary network error" };
+    const errMsg = err?.message || "Cloudinary network error";
+    lastUploadError = `${new Date().toISOString()} (${resourceType}): ${errMsg}`;
+    return { ok: false, error: errMsg };
   }
 }
 
@@ -311,15 +327,35 @@ export async function getMongoStorageBreakdown() {
     let dataBytes = 0;
     let storageBytes = 0;
     try {
-      const cs = await db.command({ collStats: name, scale: 1 });
-      count = Number(cs.count || 0);
-      dataBytes = Number(cs.size || 0);
-      storageBytes = Number(cs.storageSize || 0);
+      const aggStats = await db
+        .collection(name)
+        .aggregate([{ $collStats: { storageStats: { scale: 1 } } }])
+        .toArray();
+      const st = aggStats?.[0]?.storageStats;
+      if (st) {
+        count = Number(st.count || 0);
+        dataBytes = Number(st.size || 0);
+        storageBytes = Number(st.storageSize || 0);
+      }
     } catch {
       try {
-        count = await db.collection(name).estimatedDocumentCount();
+        const cs = await db.command({ collStats: name, scale: 1 });
+        count = Number(cs.count || 0);
+        dataBytes = Number(cs.size || 0);
+        storageBytes = Number(cs.storageSize || 0);
       } catch {
-        count = 0;
+        try {
+          count = await db.collection(name).estimatedDocumentCount();
+          if (count > 0 && count <= 5000) {
+            const sumAgg = await db
+              .collection(name)
+              .aggregate([{ $group: { _id: null, bytes: { $sum: { $bsonSize: "$$ROOT" } } } }])
+              .toArray();
+            dataBytes = Number(sumAgg?.[0]?.bytes || 0);
+          }
+        } catch {
+          count = 0;
+        }
       }
     }
     const isGridFsMedia = gridFsCollectionSet.has(name);
@@ -718,13 +754,18 @@ export async function migrateGridFsToCloudinary({ cleanGridFsAfter = false } = {
 export async function ensureCloudinaryMigratedInBackground({ reason = "auto" } = {}) {
   if (activeMigrationPromise) return activeMigrationPromise;
   activeMigrationPromise = (async () => {
+    const startedAt = new Date().toISOString();
     try {
       const cfg = await getCloudinaryConfig();
-      if (!cfg.configured) return { ok: false, skipped: true, reason: "Cloudinary not configured" };
+      if (!cfg.configured) {
+        lastMigrationStatus = { startedAt, finishedAt: new Date().toISOString(), reason, ok: false, skipped: true, reasonText: "Cloudinary not configured" };
+        return { ok: false, skipped: true, reason: "Cloudinary not configured" };
+      }
 
       const [gridfs, mongoStats] = await Promise.all([getGridFsStorageSummary(), getMongoStorageBreakdown()]);
       const hasMediaChunks = (gridfs?.totalFiles || 0) > 0 || (mongoStats?.mediaGridFsBytes || 0) >= 64 * 1024;
       if (!hasMediaChunks) {
+        lastMigrationStatus = { startedAt, finishedAt: new Date().toISOString(), reason, ok: true, skipped: true, reasonText: "MongoDB GridFS already clean (text-only)" };
         return { ok: true, skipped: true, reason: "MongoDB GridFS already clean (text-only)" };
       }
 
@@ -736,9 +777,33 @@ export async function ensureCloudinaryMigratedInBackground({ reason = "auto" } =
       );
       const summary = await migrateGridFsToCloudinary({ cleanGridFsAfter: true });
       console.log("[Cloudinary Auto-Migrate] Done:", JSON.stringify(summary));
+      lastMigrationStatus = {
+        startedAt,
+        finishedAt: new Date().toISOString(),
+        reason,
+        ok: true,
+        skipped: false,
+        counts: {
+          migratedChatFiles: summary.migratedChatFiles,
+          migratedPostMedia: summary.migratedPostMedia,
+          migratedContentVersions: summary.migratedContentVersions,
+          migratedClientFiles: summary.migratedClientFiles,
+          freedGridFsEntries: summary.freedGridFsEntries,
+          failed: summary.failed,
+          firstError: Array.isArray(summary.errors) && summary.errors.length ? summary.errors[0] : "",
+        },
+      };
       return { ok: true, skipped: false, summary };
     } catch (err) {
       console.warn(`[Cloudinary Auto-Migrate:${reason}] Warning:`, err?.message || err);
+      lastMigrationStatus = {
+        startedAt,
+        finishedAt: new Date().toISOString(),
+        reason,
+        ok: false,
+        skipped: false,
+        error: err?.message || "Auto-migration failed",
+      };
       return { ok: false, error: err?.message || "Auto-migration failed" };
     } finally {
       activeMigrationPromise = null;

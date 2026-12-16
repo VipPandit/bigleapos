@@ -21,7 +21,13 @@ import { startScheduler, getSchedulerStatus, runSchedulerTick } from "./services
 import { GENERATED_IMAGES_DIR } from "./services/aiAgents.js";
 import { verifyApprovalToken } from "./services/notifications.js";
 import { ensureFileOnDiskFromGridFs } from "./services/gridfsBackup.js";
-import { ensureCloudinaryMigratedInBackground } from "./services/cloudinaryStorage.js";
+import {
+  ensureCloudinaryMigratedInBackground,
+  getCloudinaryConfig,
+  getGridFsStorageSummary,
+  getLastMigrationStatus,
+  getMongoStorageBreakdown,
+} from "./services/cloudinaryStorage.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4000);
@@ -32,13 +38,40 @@ export function createApp() {
   app.use(express.json({ limit: "10mb" }));
 
   app.get("/api/health", async (_req, res) => {
-    const scheduler = await getSchedulerStatus().catch(() => ({}));
+    const [scheduler, cfg, gridfs, mongoStats] = await Promise.all([
+      getSchedulerStatus().catch(() => ({})),
+      getCloudinaryConfig().catch(() => ({ configured: false, source: "none", cloudName: "" })),
+      getGridFsStorageSummary().catch(() => ({ buckets: {}, totalFiles: 0, totalBytes: 0 })),
+      getMongoStorageBreakdown().catch(() => ({ ok: false, topCollections: [] })),
+    ]);
+    const toMb = (bytes = 0) => Number(((Number(bytes) || 0) / (1024 * 1024)).toFixed(2));
     res.json({
       ok: true,
       service: "big-leap-os-backend",
       database: "mongodb",
       mongoUri: MONGODB_URI.replace(/\/\/([^:@]+):([^@]+)@/, "//***:***@"),
       scheduler,
+      storage: {
+        cloudinaryConfigured: Boolean(cfg.configured),
+        cloudinarySource: cfg.source || "none",
+        cloudName: cfg.cloudName || "",
+        mongoDataMb: toMb(mongoStats.dataSizeBytes),
+        mongoStorageSizeMb: toMb(mongoStats.storageSizeBytes),
+        mongoIndexMb: toMb(mongoStats.indexSizeBytes),
+        mongoTotalUsedMb: toMb(mongoStats.totalUsedBytes),
+        mediaGridFsMb: toMb(mongoStats.mediaGridFsBytes),
+        textAndAppMb: toMb(mongoStats.textAndAppBytes),
+        gridfsFiles: gridfs.totalFiles || 0,
+        gridfsReportedMb: toMb(gridfs.totalBytes),
+        buckets: gridfs.buckets || {},
+        topCollections: (mongoStats.topCollections || []).slice(0, 8).map((c) => ({
+          name: c.name,
+          count: c.count,
+          dataMb: toMb(c.dataBytes),
+          storageMb: toMb(c.storageBytes),
+        })),
+        migration: getLastMigrationStatus(),
+      },
       now: new Date().toISOString(),
     });
   });
