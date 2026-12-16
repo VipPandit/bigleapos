@@ -832,7 +832,11 @@ export function TeamChatPanel({
       a.remove();
       setTimeout(() => URL.revokeObjectURL(objUrl), 1500);
     } catch (err: any) {
-      setChatError(err?.message || "Could not download file");
+      if (/^https?:\/\//i.test(dlUrl)) {
+        window.open(dlUrl, "_blank", "noopener,noreferrer");
+      } else {
+        setChatError(err?.message || "Could not download file");
+      }
     } finally {
       setDownloadingId("");
     }

@@ -899,7 +899,15 @@ clientsRouter.post("/:id/files/:fileId/apply-calendar", async (req, res, next) =
       row.filePath && fs.existsSync(row.filePath)
         ? row.filePath
         : path.join(UPLOADS_ROOT, client.id, row.storedName);
-    const exists = await ensureFileOnDiskFromGridFs("client_files", `${client.id}/${row.storedName}`, targetPath);
+    let exists = await ensureFileOnDiskFromGridFs("client_files", `${client.id}/${row.storedName}`, targetPath);
+    if (!exists && row.cloudinaryUrl) {
+      const dl = await fetch(row.cloudinaryUrl).catch(() => null);
+      if (dl && dl.ok) {
+        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+        fs.writeFileSync(targetPath, Buffer.from(await dl.arrayBuffer()));
+        exists = true;
+      }
+    }
     if (!exists) return res.status(404).json({ error: "File not found" });
     const result = await importSheetPosts(client, targetPath, req.body?.timezone || "Asia/Kolkata");
     res.status(201).json({ ok: true, ...result });
