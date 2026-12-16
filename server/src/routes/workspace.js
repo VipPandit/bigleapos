@@ -54,8 +54,8 @@ import {
   getCloudinaryConfig,
   getCloudinaryUsage,
   getGridFsStorageSummary,
+  getLastMigrationStatus,
   getMongoStorageBreakdown,
-  migrateGridFsToCloudinary,
 } from "../services/cloudinaryStorage.js";
 
 export const workspaceRouter = Router();
@@ -1705,22 +1705,41 @@ workspaceRouter.get("/storage/cloudinary/status", requireAdmin, async (_req, res
       usage,
       gridfs,
       mongoStats,
+      migration: getLastMigrationStatus(),
     });
   } catch (err) {
     next(err);
   }
 });
 
-workspaceRouter.post("/storage/cloudinary/migrate", requireAdmin, async (req, res, next) => {
+workspaceRouter.post("/storage/cloudinary/migrate", requireAdmin, async (req, res) => {
   try {
+    const cfg = await getCloudinaryConfig();
+    if (!cfg.configured) {
+      return res.status(400).json({ ok: false, error: "Cloudinary credentials are not configured yet." });
+    }
     const cleanGridFsAfter = req.body?.cleanGridFsAfter !== false;
-    const summary = await migrateGridFsToCloudinary({ cleanGridFsAfter });
+    const job = ensureCloudinaryMigratedInBackground({ reason: "manual_button", cleanGridFsAfter });
+    // Wait briefly for small jobs, but never block > 3.5s so Render reverse proxy never 502 timeouts on 400+ MB
+    const finished = await Promise.race([
+      job,
+      new Promise((resolve) => setTimeout(() => resolve(null), 3500)),
+    ]);
     const [usage, gridfs, mongoStats] = await Promise.all([
       getCloudinaryUsage(),
       getGridFsStorageSummary(),
       getMongoStorageBreakdown(),
     ]);
-    res.json({ ok: true, summary, usage, gridfs, mongoStats });
+    const migration = getLastMigrationStatus();
+    res.json({
+      ok: true,
+      inProgress: Boolean(migration.inProgress),
+      summary: finished?.summary || migration.liveProgress || migration.lastRun?.counts || null,
+      migration,
+      usage,
+      gridfs,
+      mongoStats,
+    });
   } catch (err) {
     res.status(400).json({ ok: false, error: err?.message || "Cloudinary migration failed" });
   }

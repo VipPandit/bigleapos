@@ -51,6 +51,14 @@ export function Dashboard({
     }
   }, [isAdmin]);
 
+  useEffect(() => {
+    if (!isAdmin || !cloudStatus?.migration?.inProgress) return;
+    const id = window.setInterval(() => {
+      refreshStorage();
+    }, 3000);
+    return () => window.clearInterval(id);
+  }, [isAdmin, cloudStatus?.migration?.inProgress]);
+
   async function handleQuickMigrate() {
     setMigratingCloud(true);
     setMigrationMsg(null);
@@ -61,15 +69,24 @@ export function Dashboard({
         usage: res.usage ?? prev?.usage,
         gridfs: res.gridfs ?? prev?.gridfs,
         mongoStats: res.mongoStats ?? prev?.mongoStats,
+        migration: res.migration ?? prev?.migration,
       }));
       const s = res.summary || {};
-      setMigrationMsg(
-        `Done: Chat ${s.migratedChatFiles || 0}, Media ${s.migratedPostMedia || 0}, History ${
-          s.migratedContentVersions || 0
-        }, Client ${s.migratedClientFiles || 0} moved • Freed GridFS: ${s.freedGridFsEntries || 0} • Failed: ${
-          s.failed || 0
-        }${Array.isArray(s.errors) && s.errors.length ? ` (${s.errors[0]})` : ""}`
-      );
+      if (res.inProgress || res.migration?.inProgress) {
+        setMigrationMsg(
+          `Background migration running (no timeout) — moved so far: Chat ${s.migratedChatFiles || 0}, Media ${
+            s.migratedPostMedia || 0
+          }, Client ${s.migratedClientFiles || 0}, Freed: ${s.freedGridFsEntries || 0}...`
+        );
+      } else {
+        setMigrationMsg(
+          `Done: Chat ${s.migratedChatFiles || 0}, Media ${s.migratedPostMedia || 0}, History ${
+            s.migratedContentVersions || 0
+          }, Client ${s.migratedClientFiles || 0} moved • Freed GridFS: ${s.freedGridFsEntries || 0} • Failed: ${
+            s.failed || 0
+          }${Array.isArray(s.errors) && s.errors.length ? ` (${s.errors[0]})` : ""}`
+        );
+      }
     } catch (err: any) {
       setMigrationMsg(err?.message || "Cloudinary migration failed.");
     } finally {
@@ -204,7 +221,25 @@ export function Dashboard({
                     </span>
                   )}
                 </div>
-                {migrationMsg && <div className="text-xs font-semibold text-emerald-900 pt-1">{migrationMsg}</div>}
+                {cloudStatus.migration?.inProgress && cloudStatus.migration?.liveProgress && (
+                  <div className="text-xs font-semibold text-indigo-800 pt-1">
+                    Moving in background — Chat: {cloudStatus.migration.liveProgress.migratedChatFiles}, Media:{" "}
+                    {cloudStatus.migration.liveProgress.migratedPostMedia}, Client:{" "}
+                    {cloudStatus.migration.liveProgress.migratedClientFiles}, Freed:{" "}
+                    {cloudStatus.migration.liveProgress.freedGridFsEntries}
+                    {cloudStatus.migration.liveProgress.failed > 0
+                      ? `, Failed: ${cloudStatus.migration.liveProgress.failed}`
+                      : ""}
+                  </div>
+                )}
+                {!cloudStatus.migration?.inProgress && migrationMsg && (
+                  <div className="text-xs font-semibold text-emerald-900 pt-1">{migrationMsg}</div>
+                )}
+                {cloudStatus.migration?.lastUploadError && (
+                  <div className="text-[11px] font-mono text-rose-700 pt-0.5">
+                    Last Cloudinary notice: {cloudStatus.migration.lastUploadError}
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center gap-2">
@@ -229,11 +264,13 @@ export function Dashboard({
                   <button
                     type="button"
                     onClick={handleQuickMigrate}
-                    disabled={migratingCloud}
+                    disabled={migratingCloud || Boolean(cloudStatus.migration?.inProgress)}
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
                   >
                     <UploadCloud className="h-3.5 w-3.5" />
-                    {migratingCloud ? "Moving to Cloudinary..." : "Move Old Media → Cloudinary Now"}
+                    {migratingCloud || cloudStatus.migration?.inProgress
+                      ? "Moving to Cloudinary..."
+                      : "Move Old Media → Cloudinary Now"}
                   </button>
                 )}
               </div>

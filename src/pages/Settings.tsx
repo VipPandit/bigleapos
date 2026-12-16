@@ -81,6 +81,14 @@ export function Settings() {
     loadSettings().catch(() => {});
   }, []);
 
+  useEffect(() => {
+    if (!cloudStatus?.migration?.inProgress) return;
+    const id = window.setInterval(() => {
+      refreshCloudStatus();
+    }, 3000);
+    return () => window.clearInterval(id);
+  }, [cloudStatus?.migration?.inProgress]);
+
   async function handleSaveAgency() {
     await api.saveAgencySettings(agency);
     setSavedMsg("Agency configuration saved.");
@@ -98,7 +106,7 @@ export function Settings() {
     if (res?.migrationStarted) {
       window.setTimeout(() => {
         refreshCloudStatus().catch(() => {});
-      }, 3500);
+      }, 3000);
     }
   }
 
@@ -107,16 +115,21 @@ export function Settings() {
     setMigrationSummary(null);
     try {
       const res = await api.migrateToCloudinary(cleanGridFsAfter);
-      setMigrationSummary(res.summary);
-      if (res.usage || res.gridfs || res.mongoStats) {
+      if (res.summary) setMigrationSummary(res.summary);
+      if (res.usage || res.gridfs || res.mongoStats || res.migration) {
         setCloudStatus((prev: any) => ({
           ...(prev || {}),
           usage: res.usage ?? prev?.usage,
           gridfs: res.gridfs ?? prev?.gridfs,
           mongoStats: res.mongoStats ?? prev?.mongoStats,
+          migration: res.migration ?? prev?.migration,
         }));
       }
-      setSavedMsg("Cloudinary migration completed cleanly without deleting active project data.");
+      setSavedMsg(
+        res.inProgress || res.migration?.inProgress
+          ? "Background migration started — progress har 3 second me auto-update hoga (zero timeout, zero data loss)."
+          : "Cloudinary migration completed cleanly without deleting active project data."
+      );
     } catch (err: any) {
       setSavedMsg(err?.message || "Cloudinary migration failed.");
     } finally {
@@ -561,12 +574,24 @@ export function Settings() {
                 size="sm"
                 icon={UploadCloud}
                 onClick={handleMigrateToCloudinary}
-                disabled={migratingCloud || !cloudStatus?.configured}
+                disabled={migratingCloud || Boolean(cloudStatus?.migration?.inProgress) || !cloudStatus?.configured}
               >
-                {migratingCloud ? "Migrating Safely..." : "Move Old MongoDB Media → Cloudinary"}
+                {migratingCloud || cloudStatus?.migration?.inProgress
+                  ? "Migrating in Background..."
+                  : "Move Old MongoDB Media → Cloudinary"}
               </Button>
             </div>
           </div>
+
+          {cloudStatus?.migration?.inProgress && cloudStatus?.migration?.liveProgress && (
+            <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-900">
+              Background Migration Live — Chat:{" "}
+              <b>{cloudStatus.migration.liveProgress.migratedChatFiles}</b>, Post Media:{" "}
+              <b>{cloudStatus.migration.liveProgress.migratedPostMedia}</b>, Client Files:{" "}
+              <b>{cloudStatus.migration.liveProgress.migratedClientFiles}</b>, Freed MongoDB GridFS:{" "}
+              <b>{cloudStatus.migration.liveProgress.freedGridFsEntries}</b>
+            </div>
+          )}
 
           {migrationSummary && (
             <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 space-y-1.5">

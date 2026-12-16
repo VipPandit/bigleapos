@@ -9,11 +9,22 @@ import { deleteGridFsFiles, getGridFsBucket } from "./gridfsBackup.js";
 
 let lastUploadError = "";
 let lastMigrationStatus = null;
+let activeMigrationSummary = null;
 
 export function getLastMigrationStatus() {
   return {
     inProgress: Boolean(activeMigrationPromise),
     lastUploadError,
+    liveProgress: activeMigrationSummary
+      ? {
+          migratedChatFiles: activeMigrationSummary.migratedChatFiles,
+          migratedPostMedia: activeMigrationSummary.migratedPostMedia,
+          migratedContentVersions: activeMigrationSummary.migratedContentVersions,
+          migratedClientFiles: activeMigrationSummary.migratedClientFiles,
+          freedGridFsEntries: activeMigrationSummary.freedGridFsEntries,
+          failed: activeMigrationSummary.failed,
+        }
+      : null,
     lastRun: lastMigrationStatus,
   };
 }
@@ -394,7 +405,7 @@ export async function getMongoStorageBreakdown() {
   };
 }
 
-async function readBufferFromGridFs(bucketName, filename) {
+async function findGridFsFileMeta(bucketName, filename) {
   const bucket = getGridFsBucket(bucketName);
   if (!bucket || !filename) return null;
   let resolvedName = filename;
@@ -404,13 +415,146 @@ async function readBufferFromGridFs(bucketName, filename) {
     found = await bucket.find({ filename: resolvedName }).limit(1).toArray();
   }
   if (!found || found.length === 0) return null;
+  return { bucket, fileDoc: found[0], resolvedName };
+}
+
+async function readBufferFromGridFsById(bucket, fileId) {
   return new Promise((resolve) => {
     const chunks = [];
-    const ds = bucket.openDownloadStreamByName(resolvedName);
+    const ds = bucket.openDownloadStream(fileId);
     ds.on("data", (c) => chunks.push(c));
     ds.on("error", () => resolve(null));
     ds.on("end", () => resolve(Buffer.concat(chunks)));
   });
+}
+
+async function uploadGridFsChunkedToCloudinary({
+  bucket,
+  fileDoc,
+  folder,
+  publicId,
+  mimeType,
+  originalName,
+  cfg,
+}) {
+  const totalBytes = Number(fileDoc?.length || 0);
+  if (!totalBytes) return { ok: false, error: "Empty GridFS file" };
+
+  const resourceType = detectCloudinaryResourceType(mimeType, originalName);
+  const resolvedPublicId =
+    sanitizePublicId(publicId || originalName) +
+    (resourceType === "raw" ? path.extname(String(originalName || "")) : "");
+  const uploadId = `bl_${Date.now().toString(36)}_${crypto.randomBytes(6).toString("hex")}`;
+  const chunkTargetSize = 6 * 1024 * 1024; // 6 MB per chunk keeps Render RAM well below 512 MB
+
+  const sendChunk = async (chunkBuf, startOffset) => {
+    const endOffset = startOffset + chunkBuf.length - 1;
+    const timestamp = Math.floor(Date.now() / 1000);
+    const signature = signCloudinaryParams({ folder, public_id: resolvedPublicId, timestamp }, cfg.apiSecret);
+    const fd = new FormData();
+    const blob = new Blob([chunkBuf], { type: mimeType || "application/octet-stream" });
+    fd.append("file", blob, originalName || "upload");
+    fd.append("api_key", cfg.apiKey);
+    fd.append("timestamp", String(timestamp));
+    fd.append("folder", folder);
+    fd.append("public_id", resolvedPublicId);
+    fd.append("signature", signature);
+
+    const res = await fetch(`https://api.cloudinary.com/v1_1/${cfg.cloudName}/${resourceType}/upload`, {
+      method: "POST",
+      headers: {
+        "X-Unique-Upload-Id": uploadId,
+        "Content-Range": `bytes ${startOffset}-${endOffset}/${totalBytes}`,
+      },
+      body: fd,
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const errMsg = json?.error?.message || `Cloudinary chunk HTTP ${res.status}`;
+      lastUploadError = `${new Date().toISOString()} (${resourceType} chunked): ${errMsg}`;
+      throw new Error(errMsg);
+    }
+    return json;
+  };
+
+  let offset = 0;
+  let pending = Buffer.alloc(0);
+  let lastJson = {};
+
+  try {
+    const ds = bucket.openDownloadStream(fileDoc._id);
+    for await (const part of ds) {
+      const piece = Buffer.isBuffer(part) ? part : Buffer.from(part);
+      pending = pending.length ? Buffer.concat([pending, piece]) : piece;
+      while (pending.length >= chunkTargetSize) {
+        const slice = pending.subarray(0, chunkTargetSize);
+        pending = pending.subarray(chunkTargetSize);
+        lastJson = await sendChunk(slice, offset);
+        offset += slice.length;
+      }
+    }
+    if (pending.length > 0) {
+      lastJson = await sendChunk(pending, offset);
+      offset += pending.length;
+    }
+    if (!lastJson?.secure_url) {
+      return { ok: false, error: "Cloudinary chunked upload finished without URL" };
+    }
+    return {
+      ok: true,
+      secureUrl: lastJson.secure_url,
+      publicId: lastJson.public_id,
+      resourceType: lastJson.resource_type || resourceType,
+      bytes: Number(lastJson.bytes) || totalBytes,
+      format: lastJson.format || "",
+    };
+  } catch (err) {
+    return { ok: false, error: err?.message || "Cloudinary chunked upload failed" };
+  }
+}
+
+async function uploadGridFsFileToCloudinary({
+  bucketName,
+  filename,
+  altFilename = "",
+  folder,
+  publicId,
+  mimeType,
+  originalName,
+  cfg,
+}) {
+  let meta = await findGridFsFileMeta(bucketName, filename);
+  if (!meta && altFilename && altFilename !== filename) {
+    meta = await findGridFsFileMeta(bucketName, altFilename);
+  }
+  if (!meta) return { missing: true, ok: false };
+
+  const size = Number(meta.fileDoc?.length || 0);
+  if (size > 12 * 1024 * 1024) {
+    return uploadGridFsChunkedToCloudinary({
+      bucket: meta.bucket,
+      fileDoc: meta.fileDoc,
+      folder,
+      publicId,
+      mimeType,
+      originalName,
+      cfg,
+    });
+  }
+
+  const buf = await readBufferFromGridFsById(meta.bucket, meta.fileDoc._id);
+  if (!buf) return { missing: true, ok: false };
+  return uploadToCloudinary({
+    buffer: buf,
+    folder,
+    publicId,
+    mimeType,
+    originalName,
+  });
+}
+
+function escapeRegexLiteral(str = "") {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 let activeMigrationPromise = null;
@@ -430,6 +574,7 @@ export async function migrateGridFsToCloudinary({ cleanGridFsAfter = false } = {
     failed: 0,
     errors: [],
   };
+  activeMigrationSummary = summary;
 
   // Cache uploads by source key within this run so shared URLs (Post + ContentVersion + Client)
   // upload once and update all documents before any GridFS cleanup occurs.
@@ -437,10 +582,13 @@ export async function migrateGridFsToCloudinary({ cleanGridFsAfter = false } = {
   const mediaUploadCache = new Map();
 
   try {
-    // 1. Migrate ChatMessage attachments backed by GridFS (handles both relative and absolute URLs)
-    const chatMsgs = await ChatMessage.find({ "attachments.url": { $regex: "/api/chat/files/" } });
-    for (const msg of chatMsgs) {
+    // 1. Migrate ChatMessage attachments backed by GridFS (one doc at a time to keep Render RAM tiny)
+    const chatIds = await ChatMessage.find({ "attachments.url": { $regex: "/api/chat/files/" } }, { _id: 1 }).lean();
+    for (const row of chatIds) {
+      const msg = await ChatMessage.findById(row._id);
+      if (!msg) continue;
       let dirty = false;
+      const migratedNamesInMsg = [];
       for (const att of msg.attachments || []) {
         const m = String(att?.url || "").match(/\/api\/chat\/files\/([^/?#]+)/);
         if (!m) continue;
@@ -448,17 +596,17 @@ export async function migrateGridFsToCloudinary({ cleanGridFsAfter = false } = {
         const storedName = att.storedName || decodeURIComponent(rawTail);
         let up = chatUploadCache.get(storedName);
         if (!up) {
-          const buf =
-            (await readBufferFromGridFs("chat_files", storedName)) ||
-            (await readBufferFromGridFs("chat_files", rawTail));
-          if (!buf) continue;
-          up = await uploadToCloudinary({
-            buffer: buf,
+          up = await uploadGridFsFileToCloudinary({
+            bucketName: "chat_files",
+            filename: storedName,
+            altFilename: rawTail,
             folder: "big-leap-os/chat",
             publicId: `chat_${storedName}`,
             mimeType: att.mimeType || "application/octet-stream",
             originalName: att.originalName || storedName,
+            cfg,
           });
+          if (up.missing) continue;
           if (up.ok) chatUploadCache.set(storedName, up);
         }
         if (up.ok) {
@@ -467,12 +615,27 @@ export async function migrateGridFsToCloudinary({ cleanGridFsAfter = false } = {
           att.cloudinaryResourceType = up.resourceType;
           dirty = true;
           summary.migratedChatFiles += 1;
+          migratedNamesInMsg.push(storedName, rawTail);
         } else {
           summary.failed += 1;
           summary.errors.push(`Chat ${storedName}: ${up.error}`);
         }
       }
-      if (dirty) await msg.save();
+      if (dirty) {
+        await msg.save();
+        if (cleanGridFsAfter && migratedNamesInMsg.length > 0) {
+          for (const candidate of new Set(migratedNamesInMsg)) {
+            if (!candidate) continue;
+            const stillReferenced = await ChatMessage.exists({
+              "attachments.url": { $regex: escapeRegexLiteral(candidate) },
+            });
+            if (!stillReferenced) {
+              await deleteGridFsFiles("chat_files", { filename: candidate });
+              summary.freedGridFsEntries += 1;
+            }
+          }
+        }
+      }
     }
 
     const migrateGeneratedMediaUrl = async (urlStr, labelPrefix = "Media") => {
@@ -482,16 +645,18 @@ export async function migrateGridFsToCloudinary({ cleanGridFsAfter = false } = {
       const fname = decodeURIComponent(rawName);
       if (mediaUploadCache.has(fname)) return mediaUploadCache.get(fname);
 
-      const buf = (await readBufferFromGridFs("media_files", fname)) || (await readBufferFromGridFs("media_files", rawName));
-      if (!buf) return null;
       const isVid = /\.(mp4|webm|mov|m4v)$/i.test(fname);
-      const up = await uploadToCloudinary({
-        buffer: buf,
+      const up = await uploadGridFsFileToCloudinary({
+        bucketName: "media_files",
+        filename: fname,
+        altFilename: rawName,
         folder: "big-leap-os/media",
         publicId: `media_${fname}`,
         mimeType: isVid ? "video/mp4" : "image/png",
         originalName: fname,
+        cfg,
       });
+      if (up.missing) return null;
       if (!up.ok) {
         summary.failed += 1;
         summary.errors.push(`${labelPrefix} ${fname}: ${up.error}`);
@@ -502,14 +667,19 @@ export async function migrateGridFsToCloudinary({ cleanGridFsAfter = false } = {
     };
 
     // 2. Migrate Post media, carousel slides & reel scenes referencing /api/media/generated/
-    const posts = await Post.find({
-      $or: [
-        { mediaUrl: { $regex: "/api/media/generated/" } },
-        { "carouselSlideItems.mediaUrl": { $regex: "/api/media/generated/" } },
-        { "reelScenes.mediaUrl": { $regex: "/api/media/generated/" } },
-      ],
-    });
-    for (const post of posts) {
+    const postIds = await Post.find(
+      {
+        $or: [
+          { mediaUrl: { $regex: "/api/media/generated/" } },
+          { "carouselSlideItems.mediaUrl": { $regex: "/api/media/generated/" } },
+          { "reelScenes.mediaUrl": { $regex: "/api/media/generated/" } },
+        ],
+      },
+      { _id: 1 }
+    ).lean();
+    for (const row of postIds) {
+      const post = await Post.findById(row._id);
+      if (!post) continue;
       let dirty = false;
       if (post.mediaUrl && /\/api\/media\/generated\//.test(post.mediaUrl)) {
         const up = await migrateGeneratedMediaUrl(post.mediaUrl, "Post media");
@@ -549,8 +719,10 @@ export async function migrateGridFsToCloudinary({ cleanGridFsAfter = false } = {
     }
 
     // 2b. Migrate ContentVersion media history referencing /api/media/generated/
-    const versions = await ContentVersion.find({ mediaUrl: { $regex: "/api/media/generated/" } });
-    for (const cv of versions) {
+    const versionIds = await ContentVersion.find({ mediaUrl: { $regex: "/api/media/generated/" } }, { _id: 1 }).lean();
+    for (const row of versionIds) {
+      const cv = await ContentVersion.findById(row._id);
+      if (!cv) continue;
       const up = await migrateGeneratedMediaUrl(cv.mediaUrl, "Version media");
       if (up) {
         cv.mediaUrl = up.secureUrl;
@@ -560,24 +732,34 @@ export async function migrateGridFsToCloudinary({ cleanGridFsAfter = false } = {
     }
 
     // 3. Migrate ClientFiles & Brand Logos
-    const clientFiles = await ClientFile.find({
-      $or: [{ cloudinaryUrl: "" }, { cloudinaryUrl: { $exists: false } }],
-    });
+    const clientFileIds = await ClientFile.find(
+      { $or: [{ cloudinaryUrl: "" }, { cloudinaryUrl: { $exists: false } }] },
+      { _id: 1 }
+    ).lean();
     const migratedByFileId = new Map();
-    for (const cf of clientFiles) {
+    for (const row of clientFileIds) {
+      const cf = await ClientFile.findById(row._id);
+      if (!cf) continue;
       const gridKey = `${cf.clientId}/${cf.storedName}`;
-      let buf = await readBufferFromGridFs("client_files", gridKey);
-      if (!buf && cf.filePath && fs.existsSync(cf.filePath)) {
-        buf = fs.readFileSync(cf.filePath);
-      }
-      if (!buf) continue;
-      const up = await uploadToCloudinary({
-        buffer: buf,
+      let up = await uploadGridFsFileToCloudinary({
+        bucketName: "client_files",
+        filename: gridKey,
         folder: `big-leap-os/clients/${cf.clientId}`,
         publicId: `client_${cf.storedName}`,
         mimeType: cf.mimeType || "application/octet-stream",
         originalName: cf.originalName || cf.storedName,
+        cfg,
       });
+      if (up.missing && cf.filePath && fs.existsSync(cf.filePath)) {
+        up = await uploadToCloudinary({
+          localPath: cf.filePath,
+          folder: `big-leap-os/clients/${cf.clientId}`,
+          publicId: `client_${cf.storedName}`,
+          mimeType: cf.mimeType || "application/octet-stream",
+          originalName: cf.originalName || cf.storedName,
+        });
+      }
+      if (up.missing) continue;
       if (up.ok) {
         cf.cloudinaryUrl = up.secureUrl;
         cf.cloudinaryPublicId = up.publicId;
@@ -585,6 +767,10 @@ export async function migrateGridFsToCloudinary({ cleanGridFsAfter = false } = {
         await cf.save();
         migratedByFileId.set(String(cf._id), up.secureUrl);
         summary.migratedClientFiles += 1;
+        if (cleanGridFsAfter) {
+          await deleteGridFsFiles("client_files", { filename: gridKey });
+          summary.freedGridFsEntries += 1;
+        }
       } else {
         summary.failed += 1;
         summary.errors.push(`ClientFile ${cf.originalName}: ${up.error}`);
@@ -631,6 +817,7 @@ export async function migrateGridFsToCloudinary({ cleanGridFsAfter = false } = {
       if (dirty) await c.save();
     }
   } finally {
+    activeMigrationSummary = null;
     // 4. Zero-Loss GridFS Cleanup + WiredTiger Disk Reclaim:
     // ALWAYS runs even if an individual item threw mid-migration, ONLY deleting GridFS entries
     // whose DB records are already safely moved to Cloudinary (or unreferenced/orphan chunks).
@@ -751,7 +938,7 @@ export async function migrateGridFsToCloudinary({ cleanGridFsAfter = false } = {
   return summary;
 }
 
-export async function ensureCloudinaryMigratedInBackground({ reason = "auto" } = {}) {
+export async function ensureCloudinaryMigratedInBackground({ reason = "auto", cleanGridFsAfter = true } = {}) {
   if (activeMigrationPromise) return activeMigrationPromise;
   activeMigrationPromise = (async () => {
     const startedAt = new Date().toISOString();
@@ -775,7 +962,7 @@ export async function ensureCloudinaryMigratedInBackground({ reason = "auto" } =
           (1024 * 1024)
         ).toFixed(2)} MB) to Cloudinary without data loss...`
       );
-      const summary = await migrateGridFsToCloudinary({ cleanGridFsAfter: true });
+      const summary = await migrateGridFsToCloudinary({ cleanGridFsAfter });
       console.log("[Cloudinary Auto-Migrate] Done:", JSON.stringify(summary));
       lastMigrationStatus = {
         startedAt,
