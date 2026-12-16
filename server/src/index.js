@@ -70,6 +70,7 @@ export function createApp() {
       else if (p.startsWith("/ai")) entity = "ai";
       else if (p.startsWith("/publishing") || p.startsWith("/approvals")) entity = "publishing";
       else if (p.startsWith("/reels")) entity = "reels";
+      else if (p.startsWith("/reminders")) entity = "reminders";
       else if (p.startsWith("/chat")) entity = "chat";
 
       emitWorkspaceUpdate(entity, {

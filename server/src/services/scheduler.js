@@ -1,8 +1,8 @@
 import cron from "node-cron";
-import { Client, Post, Task, Workflow } from "../models/index.js";
+import { Client, Post, Task, TaskReminder, Workflow } from "../models/index.js";
 import { dispatchPostPublish } from "./publishers/index.js";
 import { sendApprovalReminder } from "./notifications.js";
-import { emitWorkspaceUpdate } from "./realtime.js";
+import { createAndPushNotifications, emitWorkspaceUpdate, pushToUsers } from "./realtime.js";
 
 const inProgress = new Set();
 
@@ -16,7 +16,71 @@ const schedulerState = {
 };
 
 let timerHandle = null;
+let reminderTimerHandle = null;
 let dailyCronTask = null;
+
+export async function runTaskReminderCheck() {
+  const nowIso = new Date().toISOString();
+  const dueList = await TaskReminder.find({
+    triggered: false,
+    status: { $in: ["pending", "snoozed"] },
+    remindAt: { $lte: nowIso },
+  })
+    .limit(50)
+    .lean();
+
+  if (dueList.length === 0) return { triggeredCount: 0 };
+
+  let triggeredCount = 0;
+  for (const item of dueList) {
+    const updated = await TaskReminder.findOneAndUpdate(
+      { id: item.id, triggered: false },
+      { $set: { triggered: true, status: "ringing", triggeredAt: nowIso } },
+      { new: true }
+    ).lean();
+    if (!updated) continue;
+
+    triggeredCount += 1;
+    const formatted = {
+      id: updated.id,
+      userId: updated.userId,
+      userName: updated.userName || "",
+      title: updated.title,
+      note: updated.note || "",
+      dateStr: updated.dateStr,
+      hour12: updated.hour12,
+      minute: updated.minute,
+      ampm: updated.ampm,
+      time24: updated.time24,
+      timezone: updated.timezone || "Asia/Kolkata",
+      remindAt: updated.remindAt,
+      repeat: updated.repeat || "once",
+      status: updated.status,
+      triggered: true,
+      triggeredAt: updated.triggeredAt || nowIso,
+    };
+
+    const timeLabel = `${updated.hour12}:${String(updated.minute).padStart(2, "0")} ${updated.ampm}`;
+    await createAndPushNotifications({
+      recipientUsers: [{ _id: updated.userId, name: updated.userName || "Team" }],
+      actor: null,
+      type: "task_reminder",
+      title: `Task Alarm: ${updated.title}`,
+      message: `${updated.dateStr} • ${timeLabel}${updated.note ? ` — ${updated.note}` : ""}`,
+      clientId: updated.clientId || "",
+      taskId: updated.taskId || "",
+    }).catch(() => {});
+
+    pushToUsers([String(updated.userId)], "task_reminder_alarm", formatted);
+    pushToUsers([String(updated.userId)], "workspace_updated", {
+      entity: "reminders",
+      reminderId: updated.id,
+      at: nowIso,
+    });
+  }
+
+  return { triggeredCount };
+}
 
 export async function runSchedulerTick() {
   schedulerState.lastTickAt = new Date().toISOString();
@@ -109,8 +173,16 @@ export function startScheduler() {
     });
   }, schedulerState.intervalMs);
 
+  // Check personal per-user task reminders every 5 seconds so alarms ring right on time
+  reminderTimerHandle = setInterval(() => {
+    runTaskReminderCheck().catch((err) => {
+      console.error("[Task Reminder check error]", err);
+    });
+  }, 5000);
+
   setTimeout(() => {
     runSchedulerTick().catch(() => {});
+    runTaskReminderCheck().catch(() => {});
   }, 2000);
 
   dailyCronTask = cron.schedule("0 * * * *", () => {
@@ -121,6 +193,7 @@ export function startScheduler() {
 export function stopScheduler() {
   schedulerState.running = false;
   if (timerHandle) clearInterval(timerHandle);
+  if (reminderTimerHandle) clearInterval(reminderTimerHandle);
   if (dailyCronTask) dailyCronTask.stop();
 }
 

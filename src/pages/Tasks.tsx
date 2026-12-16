@@ -2,10 +2,13 @@ import { useEffect, useState } from "react";
 import { Card, CardHeader, Badge, Button } from "../components/ui";
 import { api } from "../lib/api";
 import { useWorkspaceSync } from "../lib/useWorkspaceSync";
-import { CheckSquare, Clock, AlertTriangle, User, Plus, Pencil, Trash2, X } from "lucide-react";
+import { useOptionalTeamChat } from "../context/ChatContext";
+import { AlarmClock, CheckSquare, Clock, AlertTriangle, User, Plus, Pencil, Trash2, X } from "lucide-react";
 
 export function Tasks({ user }: { user?: any }) {
   const isAdmin = user?.role === "super_admin" || user?.role === "admin";
+  const chat = useOptionalTeamChat();
+  const activeRemindersCount = (chat?.reminders || []).filter((r) => r.status !== "done").length;
   const [filter, setFilter] = useState<string>("all");
   const [tasks, setTasks] = useState<any[]>([]);
   const [teamMembers, setTeamMembers] = useState<any[]>([]);
@@ -178,7 +181,23 @@ export function Tasks({ user }: { user?: any }) {
             <CardHeader
               title="Project Tasks"
               subtitle="Add, edit, complete or delete agency tasks"
-              action={<Button size="sm" icon={Plus} onClick={openAddTask}>New Task</Button>}
+              action={
+                <div className="flex items-center gap-2">
+                  {chat && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      icon={AlarmClock}
+                      onClick={() => chat.setReminderModalOpen(true)}
+                    >
+                      My Alarms{activeRemindersCount > 0 ? ` (${activeRemindersCount})` : ""}
+                    </Button>
+                  )}
+                  <Button size="sm" icon={Plus} onClick={openAddTask}>
+                    New Task
+                  </Button>
+                </div>
+              }
             />
             <div className="p-4">
               <div className="flex gap-2 mb-4">

@@ -620,3 +620,31 @@ export const ChatChannel =
   mongoose.models.ChatChannel || mongoose.model("ChatChannel", ChatChannelSchema);
 export const ChatMessage =
   mongoose.models.ChatMessage || mongoose.model("ChatMessage", ChatMessageSchema);
+
+const TaskReminderSchema = new Schema(
+  {
+    id: { type: String, required: true, unique: true, index: true },
+    userId: { type: String, required: true, index: true },
+    userName: { type: String, default: "" },
+    title: { type: String, required: true },
+    note: { type: String, default: "" },
+    taskId: { type: String, default: "" },
+    clientId: { type: String, default: "" },
+    dateStr: { type: String, required: true }, // YYYY-MM-DD
+    hour12: { type: Number, default: 10 }, // 1..12
+    minute: { type: Number, default: 0 }, // 0..59
+    ampm: { type: String, default: "AM" }, // AM | PM
+    time24: { type: String, required: true }, // HH:MM
+    timezone: { type: String, default: "Asia/Kolkata" },
+    remindAt: { type: String, required: true, index: true }, // UTC ISO
+    repeat: { type: String, default: "once" }, // once | daily | weekdays | weekly
+    status: { type: String, default: "pending", index: true }, // pending | ringing | snoozed | done
+    triggered: { type: Boolean, default: false, index: true },
+    triggeredAt: { type: String, default: "" },
+    completedAt: { type: String, default: "" },
+  },
+  { timestamps: true }
+);
+
+export const TaskReminder =
+  mongoose.models.TaskReminder || mongoose.model("TaskReminder", TaskReminderSchema);

@@ -15,6 +15,7 @@ import {
   ResearchReport,
   Setting,
   Task,
+  TaskReminder,
   TeamMember,
   User,
   UserNotification,
@@ -1742,5 +1743,231 @@ workspaceRouter.post("/storage/cloudinary/migrate", requireAdmin, async (req, re
     });
   } catch (err) {
     res.status(400).json({ ok: false, error: err?.message || "Cloudinary migration failed" });
+  }
+});
+
+function to24HourAndParts(hour12Input, minuteInput, ampmInput) {
+  const h12 = Math.min(12, Math.max(1, parseInt(String(hour12Input || "10"), 10) || 10));
+  const min = Math.min(59, Math.max(0, parseInt(String(minuteInput ?? "0"), 10) || 0));
+  const ap = String(ampmInput || "AM").toUpperCase() === "PM" ? "PM" : "AM";
+  let h24 = h12 % 12;
+  if (ap === "PM") h24 += 12;
+  const time24 = `${String(h24).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
+  return { hour12: h12, minute: min, ampm: ap, time24 };
+}
+
+function getTimezoneParts(dateObj, timeZone = "Asia/Kolkata") {
+  const tz = timeZone && !timeZone.includes("(") ? timeZone : "Asia/Kolkata";
+  const fmt = new Intl.DateTimeFormat("en-GB", {
+    timeZone: tz,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  const map = {};
+  for (const p of fmt.formatToParts(dateObj)) {
+    map[p.type] = p.value;
+  }
+  const h24 = parseInt(map.hour || "0", 10) % 24;
+  const minute = parseInt(map.minute || "0", 10);
+  const ampm = h24 >= 12 ? "PM" : "AM";
+  const hour12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  const dateStr = `${map.year}-${map.month}-${map.day}`;
+  const time24 = `${String(h24).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+  return { dateStr, hour12, minute, ampm, time24 };
+}
+
+function formatReminderDoc(doc) {
+  return {
+    id: doc.id,
+    userId: doc.userId,
+    userName: doc.userName || "",
+    title: doc.title,
+    note: doc.note || "",
+    taskId: doc.taskId || "",
+    clientId: doc.clientId || "",
+    dateStr: doc.dateStr,
+    hour12: Number(doc.hour12) || 10,
+    minute: Number(doc.minute) || 0,
+    ampm: doc.ampm === "PM" ? "PM" : "AM",
+    time24: doc.time24,
+    timezone: doc.timezone || "Asia/Kolkata",
+    remindAt: doc.remindAt,
+    repeat: doc.repeat || "once",
+    status: doc.status || "pending",
+    triggered: Boolean(doc.triggered),
+    triggeredAt: doc.triggeredAt || "",
+    completedAt: doc.completedAt || "",
+    createdAt: doc.createdAt || "",
+  };
+}
+
+// Per-User Personal Task Reminders & Alarms (available to EVERY logged-in user)
+workspaceRouter.get("/reminders", async (req, res, next) => {
+  try {
+    const uid = String(req.user.id);
+    const rows = await TaskReminder.find({ userId: uid }).sort({ remindAt: 1 }).lean();
+    const order = { ringing: 0, snoozed: 1, pending: 2, done: 3 };
+    rows.sort((a, b) => {
+      const oa = order[a.status] ?? 9;
+      const ob = order[b.status] ?? 9;
+      if (oa !== ob) return oa - ob;
+      return String(a.remindAt || "").localeCompare(String(b.remindAt || ""));
+    });
+    res.json({ ok: true, reminders: rows.map(formatReminderDoc) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+workspaceRouter.post("/reminders", async (req, res, next) => {
+  try {
+    const uid = String(req.user.id);
+    const {
+      title = "",
+      note = "",
+      taskId = "",
+      clientId = "",
+      dateStr = "",
+      hour12 = 10,
+      minute = 0,
+      ampm = "AM",
+      timezone = "Asia/Kolkata",
+      repeat = "once",
+    } = req.body || {};
+
+    const cleanTitle = String(title || "").trim();
+    if (!cleanTitle) {
+      return res.status(400).json({ error: "Reminder title is required" });
+    }
+    const tz = String(timezone || "Asia/Kolkata").trim() || "Asia/Kolkata";
+    const resolvedDate = /^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || "").trim())
+      ? String(dateStr).trim()
+      : getTimezoneParts(new Date(), tz).dateStr;
+    const parts = to24HourAndParts(hour12, minute, ampm);
+    const remindAt = toUtcIso(resolvedDate, parts.time24, tz);
+    const validRepeat = ["once", "daily", "weekdays", "weekly"].includes(repeat) ? repeat : "once";
+
+    const id = `REM-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const created = await TaskReminder.create({
+      id,
+      userId: uid,
+      userName: req.user.name || "Team",
+      title: cleanTitle.slice(0, 180),
+      note: String(note || "").trim().slice(0, 500),
+      taskId: String(taskId || ""),
+      clientId: String(clientId || ""),
+      dateStr: resolvedDate,
+      hour12: parts.hour12,
+      minute: parts.minute,
+      ampm: parts.ampm,
+      time24: parts.time24,
+      timezone: tz,
+      remindAt,
+      repeat: validRepeat,
+      status: "pending",
+      triggered: false,
+      triggeredAt: "",
+      completedAt: "",
+    });
+
+    res.status(201).json({ ok: true, reminder: formatReminderDoc(created.toObject()) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+workspaceRouter.patch("/reminders/:id", async (req, res, next) => {
+  try {
+    const uid = String(req.user.id);
+    const row = await TaskReminder.findOne({ id: req.params.id, userId: uid });
+    if (!row) return res.status(404).json({ error: "Reminder not found" });
+
+    const { action, minutes = 5, title, note, dateStr, hour12, minute, ampm, repeat, timezone } = req.body || {};
+
+    if (action === "snooze") {
+      const snoozeMins = Math.min(180, Math.max(1, parseInt(String(minutes || 5), 10) || 5));
+      const nextDate = new Date(Date.now() + snoozeMins * 60000);
+      const nextParts = getTimezoneParts(nextDate, row.timezone || "Asia/Kolkata");
+      row.dateStr = nextParts.dateStr;
+      row.hour12 = nextParts.hour12;
+      row.minute = nextParts.minute;
+      row.ampm = nextParts.ampm;
+      row.time24 = nextParts.time24;
+      row.remindAt = nextDate.toISOString();
+      row.triggered = false;
+      row.status = "snoozed";
+    } else if (action === "dismiss" || action === "done") {
+      const nowIso = new Date().toISOString();
+      if (action === "dismiss" && row.repeat && row.repeat !== "once") {
+        // Schedule next repeating alarm cleanly without losing it
+        let baseMs = Math.max(Date.now(), new Date(row.remindAt || Date.now()).getTime());
+        let nextMs = baseMs + (row.repeat === "weekly" ? 7 : 1) * 86400000;
+        if (row.repeat === "weekdays") {
+          const cand = new Date(nextMs);
+          while (cand.getDay() === 0 || cand.getDay() === 6) {
+            cand.setDate(cand.getDate() + 1);
+          }
+          nextMs = cand.getTime();
+        }
+        const nextParts = getTimezoneParts(new Date(nextMs), row.timezone || "Asia/Kolkata");
+        row.dateStr = nextParts.dateStr;
+        row.hour12 = nextParts.hour12;
+        row.minute = nextParts.minute;
+        row.ampm = nextParts.ampm;
+        row.time24 = nextParts.time24;
+        row.remindAt = toUtcIso(nextParts.dateStr, row.time24, row.timezone || "Asia/Kolkata");
+        row.triggered = false;
+        row.status = "pending";
+      } else {
+        row.triggered = true;
+        row.status = "done";
+        row.completedAt = nowIso;
+      }
+    } else if (action === "reopen") {
+      row.triggered = false;
+      row.status = "pending";
+      row.completedAt = "";
+    } else {
+      if (title !== undefined && String(title).trim()) row.title = String(title).trim().slice(0, 180);
+      if (note !== undefined) row.note = String(note || "").trim().slice(0, 500);
+      if (repeat !== undefined && ["once", "daily", "weekdays", "weekly"].includes(repeat)) row.repeat = repeat;
+      if (timezone) row.timezone = String(timezone);
+
+      const nextDate = /^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || "")) ? String(dateStr) : row.dateStr;
+      const parts = to24HourAndParts(
+        hour12 ?? row.hour12,
+        minute ?? row.minute,
+        ampm ?? row.ampm
+      );
+      row.dateStr = nextDate;
+      row.hour12 = parts.hour12;
+      row.minute = parts.minute;
+      row.ampm = parts.ampm;
+      row.time24 = parts.time24;
+      row.remindAt = toUtcIso(nextDate, parts.time24, row.timezone || "Asia/Kolkata");
+      row.triggered = false;
+      row.status = "pending";
+      row.completedAt = "";
+    }
+
+    await row.save();
+    res.json({ ok: true, reminder: formatReminderDoc(row.toObject()) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+workspaceRouter.delete("/reminders/:id", async (req, res, next) => {
+  try {
+    const uid = String(req.user.id);
+    const removed = await TaskReminder.deleteOne({ id: req.params.id, userId: uid });
+    if (!removed.deletedCount) return res.status(404).json({ error: "Reminder not found" });
+    res.json({ ok: true, deleted: true, id: req.params.id });
+  } catch (err) {
+    next(err);
   }
 });

@@ -178,6 +178,52 @@ export function stopCallRingtone(): void {
   }
 }
 
+let taskAlarmInterval: number | null = null;
+
+async function playTaskAlarmBurst() {
+  if (isSoundMuted()) return;
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    if (ctx.state === "suspended") {
+      await ctx.resume().catch(() => {});
+    }
+    if (ctx.state !== "running") return;
+
+    const bus = getAudioBus(ctx);
+    const now = ctx.currentTime;
+    // Urgent yet crisp alarm clock chime pattern (double-ring cadence)
+    const tones = [
+      { freq: 880.0, offset: 0.0, dur: 0.16, peak: 0.88 }, // A5
+      { freq: 1174.66, offset: 0.12, dur: 0.16, peak: 0.9 }, // D6
+      { freq: 1318.51, offset: 0.24, dur: 0.22, peak: 0.92 }, // E6
+      { freq: 880.0, offset: 0.52, dur: 0.16, peak: 0.88 }, // A5
+      { freq: 1174.66, offset: 0.64, dur: 0.16, peak: 0.9 }, // D6
+      { freq: 1318.51, offset: 0.76, dur: 0.28, peak: 0.92 }, // E6
+    ];
+    for (const t of tones) {
+      scheduleHarmonicBell(ctx, bus, t.freq, now + t.offset, t.dur, t.peak);
+    }
+  } catch {}
+}
+
+export function startTaskAlarmRingtone(): void {
+  stopTaskAlarmRingtone();
+  if (typeof window === "undefined") return;
+  void playTaskAlarmBurst();
+  taskAlarmInterval = window.setInterval(() => {
+    void playTaskAlarmBurst();
+  }, 1750);
+}
+
+export function stopTaskAlarmRingtone(): void {
+  if (typeof window === "undefined") return;
+  if (taskAlarmInterval !== null) {
+    window.clearInterval(taskAlarmInterval);
+    taskAlarmInterval = null;
+  }
+}
+
 export function registerNotificationWorker(): Promise<ServiceWorkerRegistration | null> {
   if (typeof window === "undefined" || !("serviceWorker" in navigator) || !window.isSecureContext) {
     return Promise.resolve(null);
@@ -233,12 +279,14 @@ export async function triggerChromeOsNotification({
   body,
   tag,
   data,
+  requireInteraction = false,
   onClick,
 }: {
   title: string;
   body?: string;
   tag?: string;
   data?: Record<string, any>;
+  requireInteraction?: boolean;
   onClick?: () => void;
 }) {
   if (typeof window === "undefined" || !("Notification" in window) || !window.isSecureContext) {
@@ -255,7 +303,7 @@ export async function triggerChromeOsNotification({
         body: body || "",
         tag: tag || `bl-${Date.now()}`,
         renotify: true,
-        requireInteraction: false,
+        requireInteraction,
         silent: false,
         data: {
           ...(data || {}),
@@ -272,6 +320,7 @@ export async function triggerChromeOsNotification({
     const n = new Notification(title, {
       body: body || "",
       tag: tag || `bl-${Date.now()}`,
+      requireInteraction,
       silent: false,
     });
     n.onclick = () => {

@@ -1,8 +1,9 @@
 import { useEffect } from "react";
 import { useTeamChat } from "../context/ChatContext";
 import { CallOverlay } from "./CallOverlay";
+import { ReminderManagerModal } from "./ReminderManagerModal";
 import { TeamChatPanel } from "./TeamChatPanel";
-import { Bell, CheckSquare, MessageCircle, Volume2, VolumeX, X } from "lucide-react";
+import { AlarmClock, Bell, Check, CheckSquare, Clock, MessageCircle, Volume2, VolumeX, X } from "lucide-react";
 
 function getInitials(label?: string) {
   const clean = String(label || "BL").trim();
@@ -111,6 +112,9 @@ export function TeamChatWidget() {
     totalBadge,
     initialCreateProject,
     clearInitialCreateProject,
+    ringingReminders,
+    snoozeReminder,
+    dismissReminder,
   } = useTeamChat();
 
   const notifPerm = chromeStatus.state;
@@ -119,6 +123,70 @@ export function TeamChatWidget() {
   return (
     <>
       <CallOverlay />
+      <ReminderManagerModal />
+
+      {/* Ringing Per-User Task Alarm Overlay (loops alarm chime until Snoozed or Done) */}
+      {ringingReminders.length > 0 && (
+        <div className="fixed inset-0 z-[95] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md space-y-3">
+            {ringingReminders.map((rem) => {
+              const timeLabel = `${String(rem.hour12).padStart(2, "0")}:${String(rem.minute || 0).padStart(2, "0")} ${rem.ampm}`;
+              return (
+                <div
+                  key={rem.id}
+                  className="rounded-2xl bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white border-2 border-amber-400 shadow-[0_24px_60px_rgba(0,0,0,0.6)] p-5 space-y-4 animate-in fade-in zoom-in-95"
+                >
+                  <div className="flex items-start gap-3">
+                    <div className="h-12 w-12 rounded-2xl bg-amber-400 text-slate-950 flex items-center justify-center shrink-0 animate-bounce shadow-lg">
+                      <AlarmClock className="h-6 w-6" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[11px] font-extrabold uppercase tracking-wider text-amber-300">
+                        Task Alarm Ringing
+                      </div>
+                      <h3 className="text-base font-bold text-white mt-0.5 break-words">{rem.title}</h3>
+                      <div className="text-xs text-indigo-200 mt-1 flex items-center gap-1.5">
+                        <Clock className="h-3.5 w-3.5 text-amber-300 shrink-0" />
+                        <span>
+                          {rem.dateStr} • <b>{timeLabel}</b>
+                        </span>
+                      </div>
+                      {rem.note && (
+                        <p className="text-xs text-slate-300 mt-2 bg-white/10 rounded-lg px-2.5 py-1.5">{rem.note}</p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void snoozeReminder(rem.id, 5)}
+                      className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold text-white"
+                    >
+                      Snooze 5m
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void snoozeReminder(rem.id, 10)}
+                      className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold text-white"
+                    >
+                      Snooze 10m
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void dismissReminder(rem.id, true)}
+                      className="px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-xs font-extrabold text-slate-950 inline-flex items-center justify-center gap-1"
+                    >
+                      <Check className="h-4 w-4" />
+                      Stop / Done
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
       {/* WhatsApp-Style Live Floating Notification Popups (Above Project & Workspace UI) */}
       {livePopups.length > 0 && (
         <div className="fixed top-4 right-4 z-[80] space-y-2.5 w-80 sm:w-96 max-w-[94vw]">

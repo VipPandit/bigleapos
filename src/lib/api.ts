@@ -43,6 +43,7 @@ function detectSyncEntity(path: string): string | null {
   if (p.startsWith("/api/ai")) return "ai";
   if (p.startsWith("/api/publishing") || p.startsWith("/api/approvals")) return "publishing";
   if (p.startsWith("/api/reels")) return "reels";
+  if (p.startsWith("/api/reminders")) return "reminders";
   if (p.startsWith("/api/chat")) return "chat";
   return "workspace";
 }
@@ -776,6 +777,23 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ channelId, isTyping }),
     }),
+  getReminders: () => apiFetch<{ ok: boolean; reminders: any[] }>("/api/reminders"),
+  createReminder: (body: {
+    title: string;
+    note?: string;
+    taskId?: string;
+    clientId?: string;
+    dateStr: string;
+    hour12: number;
+    minute: number;
+    ampm: "AM" | "PM";
+    timezone?: string;
+    repeat?: string;
+  }) => apiFetch<{ ok: boolean; reminder: any }>("/api/reminders", { method: "POST", body: JSON.stringify(body) }),
+  updateReminder: (id: string, body: Record<string, any>) =>
+    apiFetch<{ ok: boolean; reminder: any }>(`/api/reminders/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  deleteReminder: (id: string) =>
+    apiFetch<{ ok: boolean; deleted: boolean }>(`/api/reminders/${id}`, { method: "DELETE" }),
   getNotificationFeed: () =>
     apiFetch<{ ok: boolean; notifications: any[]; unreadCount: number }>("/api/notifications/feed"),
   markNotificationsRead: (body: { all?: boolean; ids?: string[]; channelId?: string; notificationId?: string }) =>

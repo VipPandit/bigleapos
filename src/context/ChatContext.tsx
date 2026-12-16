@@ -9,7 +9,9 @@ import {
   requestChromeNotifPermission,
   setSoundMuted,
   startCallRingtone,
+  startTaskAlarmRingtone,
   stopCallRingtone,
+  stopTaskAlarmRingtone,
   triggerChromeOsNotification,
   unlockNotificationAudio,
 } from "../lib/chromeNotifications";
@@ -134,6 +136,14 @@ interface ChatContextValue {
   toggleCallAudio: () => void;
   toggleCallVideo: () => Promise<void>;
   toggleCallScreenShare: () => Promise<void>;
+  // Personal Per-User Task Reminders & Alarms
+  reminders: any[];
+  ringingReminders: any[];
+  reminderModalOpen: boolean;
+  setReminderModalOpen: (open: boolean) => void;
+  refreshReminders: () => Promise<void>;
+  snoozeReminder: (id: string, minutes?: number) => Promise<void>;
+  dismissReminder: (id: string, markDone?: boolean) => Promise<void>;
 }
 
 const ChatContext = createContext<ChatContextValue | null>(null);
@@ -172,6 +182,13 @@ export function ChatProvider({
   const [localScreenStream, setLocalScreenStream] = useState<MediaStream | null>(null);
   const [remoteCallPeers, setRemoteCallPeers] = useState<RemoteCallPeer[]>([]);
   const [callNotice, setCallNotice] = useState("");
+  const [reminders, setReminders] = useState<any[]>([]);
+  const [ringingReminders, setRingingReminders] = useState<any[]>([]);
+  const [reminderModalOpen, setReminderModalOpen] = useState(false);
+
+  const firedAlarmKeysRef = useRef<Set<string>>(new Set());
+  const remindersRef = useRef<any[]>([]);
+  remindersRef.current = reminders;
 
   const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
@@ -1116,10 +1133,79 @@ export function ChatProvider({
     }
   }
 
+  async function refreshReminders() {
+    if (!user?.id) return;
+    try {
+      const res = await api.getReminders();
+      const list = Array.isArray(res?.reminders) ? res.reminders : [];
+      setReminders(list);
+      const alreadyRinging = list.filter((r: any) => r.status === "ringing");
+      if (alreadyRinging.length > 0) {
+        for (const r of alreadyRinging) {
+          triggerAlarmForReminder(r, false);
+        }
+      }
+    } catch {}
+  }
+
+  function triggerAlarmForReminder(rem: any, showChrome = true) {
+    if (!rem?.id) return;
+    const key = `${rem.id}@${rem.remindAt || ""}`;
+    const isNewFire = !firedAlarmKeysRef.current.has(key);
+    if (isNewFire) {
+      firedAlarmKeysRef.current.add(key);
+    }
+
+    setRingingReminders((prev) => (prev.some((x) => x.id === rem.id) ? prev : [...prev, rem]));
+    startTaskAlarmRingtone();
+
+    if (isNewFire && showChrome) {
+      const timeLabel = `${rem.hour12}:${String(rem.minute || 0).padStart(2, "0")} ${rem.ampm}`;
+      void triggerChromeOsNotification({
+        title: `⏰ Task Reminder: ${rem.title}`,
+        body: `${rem.dateStr} • ${timeLabel}${rem.note ? ` — ${rem.note}` : ""}`,
+        tag: `reminder-${rem.id}`,
+        requireInteraction: true,
+        onClick: () => setReminderModalOpen(true),
+      });
+    }
+  }
+
+  async function snoozeReminder(id: string, minutes = 5) {
+    setRingingReminders((prev) => {
+      const next = prev.filter((x) => x.id !== id);
+      if (next.length === 0) stopTaskAlarmRingtone();
+      return next;
+    });
+    try {
+      await api.updateReminder(id, { action: "snooze", minutes });
+      await refreshReminders();
+    } catch {}
+  }
+
+  async function dismissReminder(id: string, markDone = true) {
+    setRingingReminders((prev) => {
+      const next = prev.filter((x) => x.id !== id);
+      if (next.length === 0) stopTaskAlarmRingtone();
+      return next;
+    });
+    try {
+      await api.updateReminder(id, { action: markDone ? "done" : "dismiss" });
+      await refreshReminders();
+    } catch {}
+  }
+
+  useEffect(() => {
+    if (ringingReminders.length === 0) {
+      stopTaskAlarmRingtone();
+    }
+  }, [ringingReminders.length]);
+
   useEffect(() => {
     if (!user?.id) return;
     registerNotificationWorker();
     refreshBootstrap();
+    void refreshReminders();
 
     const unlockOnGesture = () => unlockNotificationAudio();
     window.addEventListener("pointerdown", unlockOnGesture, { passive: true });
@@ -1205,6 +1291,9 @@ export function ChatProvider({
           const detail = JSON.parse(ev.data || "{}");
           window.dispatchEvent(new CustomEvent("bigleap:workspace-updated", { detail }));
           const ent = String(detail?.entity || "");
+          if (ent === "reminders") {
+            void refreshReminders();
+          }
           if (ent === "users" || ent === "clients" || ent === "chat") {
             if (bootstrapSyncTimer) window.clearTimeout(bootstrapSyncTimer);
             bootstrapSyncTimer = window.setTimeout(() => {
@@ -1212,6 +1301,14 @@ export function ChatProvider({
               void refreshBootstrap();
             }, 350);
           }
+        } catch {}
+      });
+      es.addEventListener("task_reminder_alarm", (ev: MessageEvent) => {
+        try {
+          const rem = JSON.parse(ev.data || "{}");
+          if (!rem?.id || String(rem.userId) !== String(user.id)) return;
+          triggerAlarmForReminder(rem, true);
+          void refreshReminders();
         } catch {}
       });
       es.addEventListener("chat_message", (ev: MessageEvent) => {
@@ -1388,6 +1485,27 @@ export function ChatProvider({
       });
     }, 1000);
 
+    // 1-second local precision clock so per-user task alarms ring at the EXACT minute & second
+    const alarmClockInterval = setInterval(() => {
+      const nowMs = Date.now();
+      for (const rem of remindersRef.current) {
+        if (!rem?.id || rem.status === "done" || rem.triggered) continue;
+        if (rem.status !== "pending" && rem.status !== "snoozed") continue;
+        const dueMs = rem.remindAt ? new Date(rem.remindAt).getTime() : NaN;
+        if (Number.isFinite(dueMs) && dueMs <= nowMs) {
+          triggerAlarmForReminder(rem, true);
+        }
+      }
+    }, 1000);
+
+    const onLocalRemindersSync = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (detail?.entity === "reminders") {
+        void refreshReminders();
+      }
+    };
+    window.addEventListener("bigleap:workspace-updated", onLocalRemindersSync);
+
     const onVisibilityWake = () => {
       if (document.visibilityState === "visible") {
         api.sendPresence(true).then((r) => {
@@ -1436,9 +1554,12 @@ export function ChatProvider({
 
     return () => {
       es?.close();
+      stopTaskAlarmRingtone();
       clearInterval(fallbackInterval);
       clearInterval(presenceInterval);
       clearInterval(typingPruneInterval);
+      clearInterval(alarmClockInterval);
+      window.removeEventListener("bigleap:workspace-updated", onLocalRemindersSync);
       if (bootstrapSyncTimer) window.clearTimeout(bootstrapSyncTimer);
       if (typingIdleTimerRef.current) window.clearTimeout(typingIdleTimerRef.current);
       document.removeEventListener("visibilitychange", onVisibilityWake);
@@ -1550,6 +1671,13 @@ export function ChatProvider({
         toggleCallAudio,
         toggleCallVideo,
         toggleCallScreenShare,
+        reminders,
+        ringingReminders,
+        reminderModalOpen,
+        setReminderModalOpen,
+        refreshReminders,
+        snoozeReminder,
+        dismissReminder,
       }}
     >
       {children}

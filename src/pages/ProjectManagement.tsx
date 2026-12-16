@@ -11,6 +11,7 @@ import {
   triggerChromeOsNotification,
 } from "../lib/chromeNotifications";
 import {
+  AlarmClock,
   AlertCircle,
   ArrowLeft,
   Bell,
@@ -674,6 +675,23 @@ export function ProjectManagement({
                 className="pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-slate-50 w-48 focus:bg-white focus:outline-none"
               />
             </div>
+
+            {chatCtx && (
+              <button
+                type="button"
+                onClick={() => chatCtx.setReminderModalOpen(true)}
+                className="relative inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold"
+                title="Set Personal Task Reminder / Alarm (Date & AM/PM)"
+              >
+                <AlarmClock className="h-4 w-4 shrink-0" />
+                <span className="hidden md:inline">My Alarms</span>
+                {(chatCtx.reminders || []).filter((r: any) => r.status !== "done").length > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-extrabold leading-none">
+                    {(chatCtx.reminders || []).filter((r: any) => r.status !== "done").length}
+                  </span>
+                )}
+              </button>
+            )}
 
             <div className="relative">
               <button

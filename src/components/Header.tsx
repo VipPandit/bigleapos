@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { Bell, Search, LogOut, User, Shield, Menu, AlertTriangle, CheckCircle2, Clock, Sparkles, FolderKanban, KeyRound } from "lucide-react";
+import { AlarmClock, Bell, Search, LogOut, User, Shield, Menu, AlertTriangle, CheckCircle2, Clock, Sparkles, FolderKanban, KeyRound } from "lucide-react";
 import { api } from "../lib/api";
+import { useOptionalTeamChat } from "../context/ChatContext";
 import { AccountProfileModal } from "./AccountProfileModal";
 import {
   getChromeNotifStatus,
@@ -35,6 +36,8 @@ export function Header({
   const [notifs, setNotifs] = useState<any[]>([]);
   const [chromeStatus, setChromeStatus] = useState(() => getChromeNotifStatus());
   const [profileOpen, setProfileOpen] = useState(false);
+  const chat = useOptionalTeamChat();
+  const activeRemindersCount = (chat?.reminders || []).filter((r) => r.status !== "done").length;
 
   useEffect(() => {
     api.getNotifications().then((r) => setNotifs(r.notifications || [])).catch(() => {});
@@ -84,6 +87,22 @@ export function Header({
               className="pl-9 pr-4 py-2 w-64 rounded-lg bg-slate-100 border-transparent focus:bg-white focus:border-violet-300 focus:ring-2 focus:ring-violet-100 outline-none text-sm transition-all"
             />
           </div>
+          {chat && (
+            <button
+              type="button"
+              onClick={() => chat.setReminderModalOpen(true)}
+              className="relative inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold transition-colors"
+              title="My Personal Task Reminders & Alarms (AM/PM)"
+            >
+              <AlarmClock className="h-4 w-4 shrink-0" />
+              <span className="hidden xl:inline">My Alarms</span>
+              {activeRemindersCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-extrabold leading-none">
+                  {activeRemindersCount}
+                </span>
+              )}
+            </button>
+          )}
           <div className="relative">
             <button
               onClick={() => {
