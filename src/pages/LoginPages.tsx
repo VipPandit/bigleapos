@@ -10,7 +10,7 @@ type LoginPortalProps = {
 
 export function LoginPortal({ mode, onSwitchMode, onSuccess }: LoginPortalProps) {
   const isAdmin = mode === "admin";
-  const [email, setEmail] = useState(isAdmin ? "superadmin@bigleap.in" : "priya@bigleap.in");
+  const [email, setEmail] = useState(isAdmin ? "superadmin@bigleap.in" : "");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -26,7 +26,7 @@ export function LoginPortal({ mode, onSwitchMode, onSuccess }: LoginPortalProps)
     setForgotOpen(false);
     setForgotError(null);
     setForgotSuccess(null);
-    setEmail(next === "admin" ? "superadmin@bigleap.in" : "priya@bigleap.in");
+    setEmail(next === "admin" ? "superadmin@bigleap.in" : "");
     onSwitchMode(next);
   }
 
@@ -293,7 +293,7 @@ export function LoginPortal({ mode, onSwitchMode, onSuccess }: LoginPortalProps)
                   required
                   value={forgotEmail}
                   onChange={(e) => setForgotEmail(e.target.value)}
-                  placeholder="priya@bigleap.in"
+                  placeholder="you@bigleap.in"
                   className="w-full pl-9 pr-3 py-2.5 rounded-lg bg-white border border-slate-200 text-sm text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-none"
                 />
               </div>
@@ -332,7 +332,7 @@ export function LoginPortal({ mode, onSwitchMode, onSuccess }: LoginPortalProps)
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="priya@bigleap.in"
+                  placeholder="you@bigleap.in"
                   className="w-full pl-9 pr-3 py-2.5 rounded-lg bg-white border border-slate-200 text-sm text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-none"
                 />
               </div>
@@ -372,12 +372,6 @@ export function LoginPortal({ mode, onSwitchMode, onSuccess }: LoginPortalProps)
             </button>
           </form>
         )}
-
-        <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-600 space-y-1">
-          <div className="font-semibold text-slate-800">Sample User Accounts</div>
-          <div>• Priya (CRM Masters, Enkay): <code>priya@bigleap.in</code> / <code>User@123</code></div>
-          <div>• Arjun (MTOUGH, Client 04): <code>arjun@bigleap.in</code> / <code>User@123</code></div>
-        </div>
 
         <div className="pt-2 border-t border-slate-100 text-center">
           <button
