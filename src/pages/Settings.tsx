@@ -38,12 +38,15 @@ export function Settings() {
   });
   const [keys, setKeys] = useState<any>({});
   const [flags, setFlags] = useState<any>({});
+  const [smtpStatus, setSmtpStatus] = useState<any>(null);
   const [usage, setUsage] = useState<any>(null);
   const [teamMembers, setTeamMembers] = useState<any[]>([]);
   const [cloudStatus, setCloudStatus] = useState<any>(null);
   const [cloudLoading, setCloudLoading] = useState(false);
   const [migratingCloud, setMigratingCloud] = useState(false);
+  const [savingKeys, setSavingKeys] = useState(false);
   const [testingSmtp, setTestingSmtp] = useState(false);
+  const [vaultFeedback, setVaultFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [cleanGridFsAfter, setCleanGridFsAfter] = useState(true);
   const [migrationSummary, setMigrationSummary] = useState<any>(null);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
@@ -74,6 +77,7 @@ export function Settings() {
     if (res.agencyConfig) setAgency((prev: any) => ({ ...prev, ...res.agencyConfig }));
     if (res.apiKeysMasked) setKeys(res.apiKeysMasked);
     if (res.configuredFlags) setFlags(res.configuredFlags);
+    if (res.smtpStatus) setSmtpStatus(res.smtpStatus);
     if (usageRes) setUsage(usageRes);
     if (cloudRes) setCloudStatus(cloudRes);
     setTeamMembers(teamRes.teamMembers || []);
@@ -104,27 +108,61 @@ export function Settings() {
 
   async function handleSaveKeys(e: React.FormEvent) {
     e.preventDefault();
-    const res = await api.saveApiKeys(keys);
-    setSavedMsg(
-      res?.migrationStarted
-        ? "API keys & Cloudinary saved! Existing MongoDB images/videos are moving to Cloudinary automatically (zero data loss)..."
-        : "Encrypted API keys & Cloudinary credentials saved to backend vault."
-    );
-    await loadSettings();
-    if (res?.migrationStarted) {
-      window.setTimeout(() => {
-        refreshCloudStatus().catch(() => {});
-      }, 3000);
+    setSavingKeys(true);
+    setVaultFeedback(null);
+    try {
+      const payload = {
+        ...keys,
+        smtpPort: String(keys.smtpPort || "587").trim(),
+      };
+      const res = await api.saveApiKeys(payload);
+      const smtpReady = Boolean(res?.smtpStatus?.configured);
+      const missingList = Array.isArray(res?.smtpStatus?.missing) ? res.smtpStatus.missing : [];
+      const smtpNote = smtpReady
+        ? " SMTP email delivery is Ready!"
+        : missingList.length > 0 && (payload.smtpHost || payload.smtpUser || payload.smtpPass)
+        ? ` Note: SMTP still missing ${missingList.join(", ")}.`
+        : "";
+      const msg = res?.migrationStarted
+        ? `API keys & Cloudinary saved!${smtpNote} Existing MongoDB media is moving to Cloudinary automatically.`
+        : `Encrypted API keys saved to backend vault.${smtpNote}`;
+      setSavedMsg(msg);
+      setVaultFeedback({ ok: missingList.length === 0 || !(payload.smtpHost || payload.smtpUser || payload.smtpPass), text: msg });
+      await loadSettings();
+      if (res?.migrationStarted) {
+        window.setTimeout(() => {
+          refreshCloudStatus().catch(() => {});
+        }, 3000);
+      }
+    } catch (err: any) {
+      const errMsg = err?.message || "Failed to save API keys.";
+      setVaultFeedback({ ok: false, text: errMsg });
+      setSavedMsg(errMsg);
+    } finally {
+      setSavingKeys(false);
     }
   }
 
   async function handleTestSmtp() {
     setTestingSmtp(true);
+    setVaultFeedback(null);
     try {
-      const res = await api.testSmtpEmail();
-      setSavedMsg(`Test email sent to ${res.recipient}. SMTP email delivery is working!`);
+      const res = await api.testSmtpEmail({
+        toEmail: keys.smtpUser || undefined,
+        smtpHost: keys.smtpHost || "",
+        smtpPort: String(keys.smtpPort || "587"),
+        smtpUser: keys.smtpUser || "",
+        smtpPass: keys.smtpPass || "",
+        smtpFrom: keys.smtpFrom || "",
+      });
+      const msg = `Test email sent to ${res.recipient}! SMTP credentials verified & saved for Forgot Password resets.`;
+      setVaultFeedback({ ok: true, text: msg });
+      setSavedMsg(msg);
+      await loadSettings();
     } catch (err: any) {
-      setSavedMsg(err?.message || "SMTP test failed. Check your SMTP Host, Port, Username, and App Password.");
+      const errMsg = err?.message || "SMTP test failed. Check your SMTP Host, Port, Username, and App Password.";
+      setVaultFeedback({ ok: false, text: errMsg });
+      setSavedMsg(errMsg);
     } finally {
       setTestingSmtp(false);
     }
@@ -378,7 +416,13 @@ export function Settings() {
           <div>
             <label className="text-xs font-semibold text-slate-600 flex items-center justify-between">
               <span>SMTP Host (Approvals & Password Reset Emails)</span>
-              <Badge color={flags.smtp ? "green" : "slate"}>{flags.smtp ? "Set" : "Optional"}</Badge>
+              <Badge color={flags.smtp ? "green" : smtpStatus?.missing?.length && (keys.smtpUser || keys.smtpHost || keys.smtpPass) ? "amber" : "slate"}>
+                {flags.smtp
+                  ? `Ready (${smtpStatus?.source === "env" ? "Env" : "Vault"})`
+                  : smtpStatus?.missing?.length && (keys.smtpUser || keys.smtpHost || keys.smtpPass)
+                  ? `Missing: ${smtpStatus.missing.join(", ")}`
+                  : "Not Set"}
+              </Badge>
             </label>
             <input
               value={keys.smtpHost || ""}
@@ -465,21 +509,36 @@ export function Settings() {
               </div>
             </div>
           </div>
+          {vaultFeedback && (
+            <div
+              className={`md:col-span-2 p-3 rounded-lg border text-xs font-medium flex items-center justify-between gap-2 ${
+                vaultFeedback.ok
+                  ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                  : "bg-rose-50 border-rose-200 text-rose-800"
+              }`}
+            >
+              <span>{vaultFeedback.text}</span>
+              <button type="button" onClick={() => setVaultFeedback(null)}>
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
           <div className="md:col-span-2 flex flex-wrap items-center justify-end gap-2">
             <button
               type="button"
               onClick={handleTestSmtp}
-              disabled={testingSmtp}
+              disabled={testingSmtp || savingKeys}
               className="px-4 py-2 rounded-lg text-sm font-semibold border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 disabled:opacity-60"
             >
-              {testingSmtp ? "Sending Test..." : "Send Test Email (Verify SMTP)"}
+              {testingSmtp ? "Testing & Saving SMTP..." : "Send Test Email (Verify SMTP)"}
             </button>
             <button
               type="submit"
-              className="px-4 py-2 rounded-lg text-sm font-semibold bg-gradient-to-r from-violet-600 to-indigo-600 text-white inline-flex items-center gap-1.5"
+              disabled={savingKeys || testingSmtp}
+              className="px-4 py-2 rounded-lg text-sm font-semibold bg-gradient-to-r from-violet-600 to-indigo-600 text-white inline-flex items-center gap-1.5 disabled:opacity-60"
             >
               <Key className="h-4 w-4" />
-              Save Encrypted API Keys
+              {savingKeys ? "Saving..." : "Save Encrypted API Keys"}
             </button>
           </div>
         </form>

@@ -8,13 +8,87 @@ async function getApiKeys() {
   return row ? decryptJson(row.valueEncrypted) : {};
 }
 
-export async function resolveSmtpConfig() {
+export function inferSmtpHostFromEmail(email = "") {
+  const domain = String(email || "").trim().toLowerCase().split("@")[1] || "";
+  if (domain === "gmail.com" || domain === "googlemail.com") return "smtp.gmail.com";
+  if (domain === "zoho.in") return "smtp.zoho.in";
+  if (domain === "zoho.com") return "smtp.zoho.com";
+  if (domain === "outlook.com" || domain === "hotmail.com" || domain === "live.com") return "smtp.office365.com";
+  if (domain === "yahoo.com") return "smtp.mail.yahoo.com";
+  return "";
+}
+
+function normalizeSmtpHostAndPort(rawHost = "", rawPort = "") {
+  let host = String(rawHost || "").trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+  let port = Number(rawPort) || 0;
+  if (host.includes(":")) {
+    const [h, p] = host.split(":");
+    host = h.trim();
+    if (!port && Number(p)) port = Number(p);
+  }
+  return { host, port: port || 587 };
+}
+
+function formatSmtpSendError(err) {
+  const msg = String(err?.message || "SMTP email delivery failed");
+  if (/535|Username and Password not accepted|Invalid login|EAUTH/i.test(msg)) {
+    return "SMTP authentication failed (535). Check your SMTP Username and Password — for Gmail/Google Workspace, generate a 16-character App Password (2-Step Verification must be ON).";
+  }
+  if (/ETIMEDOUT|ECONNREFUSED|ENOTFOUND|ECONNRESET|Greeting never received/i.test(msg)) {
+    return `Could not reach SMTP server (${msg}). Verify SMTP Host and Port (try 587 for STARTTLS or 465 for SSL).`;
+  }
+  return msg;
+}
+
+export async function resolveSmtpConfig(overrides = {}) {
   const keys = await getApiKeys();
-  const host = String(keys.smtpHost || process.env.SMTP_HOST || "").trim();
-  const port = Number(keys.smtpPort || process.env.SMTP_PORT || 587) || 587;
-  const user = String(keys.smtpUser || process.env.SMTP_USER || "").trim();
-  const pass = String(keys.smtpPass || process.env.SMTP_PASS || "").trim();
-  const from = String(keys.smtpFrom || process.env.SMTP_FROM || user).trim();
+  const pick = (overrideVal, vaultVal, ...envVals) => {
+    const o = typeof overrideVal === "string" ? overrideVal.trim() : "";
+    if (o && !o.includes("••••")) return o;
+    const v = typeof vaultVal === "string" ? vaultVal.trim() : "";
+    if (v) return v;
+    for (const ev of envVals) {
+      const s = typeof ev === "string" ? ev.trim() : "";
+      if (s) return s;
+    }
+    return "";
+  };
+
+  const user = pick(
+    overrides.smtpUser,
+    keys.smtpUser,
+    process.env.SMTP_USER,
+    process.env.SMTP_USERNAME,
+    process.env.SMTP_EMAIL,
+    process.env.MAIL_USER
+  );
+  const rawHost =
+    pick(overrides.smtpHost, keys.smtpHost, process.env.SMTP_HOST, process.env.MAIL_HOST) ||
+    inferSmtpHostFromEmail(user);
+  const rawPort = pick(overrides.smtpPort, keys.smtpPort, process.env.SMTP_PORT, process.env.MAIL_PORT) || "587";
+  const { host, port } = normalizeSmtpHostAndPort(rawHost, rawPort);
+  const pass = pick(
+    overrides.smtpPass,
+    keys.smtpPass,
+    process.env.SMTP_PASS,
+    process.env.SMTP_PASSWORD,
+    process.env.SMTP_APP_PASSWORD,
+    process.env.MAIL_PASS
+  );
+  const from = pick(overrides.smtpFrom, keys.smtpFrom, process.env.SMTP_FROM, process.env.MAIL_FROM) || user;
+
+  const missing = [];
+  if (!host) missing.push("SMTP Host");
+  if (!user) missing.push("SMTP Username / Email");
+  if (!pass) missing.push("SMTP App Password");
+
+  const hasVault = Boolean((keys.smtpHost || inferSmtpHostFromEmail(keys.smtpUser)) && keys.smtpUser && keys.smtpPass);
+  const hasEnv = Boolean(
+    (process.env.SMTP_HOST || process.env.MAIL_HOST || inferSmtpHostFromEmail(process.env.SMTP_USER || process.env.SMTP_EMAIL || "")) &&
+      (process.env.SMTP_USER || process.env.SMTP_USERNAME || process.env.SMTP_EMAIL || process.env.MAIL_USER) &&
+      (process.env.SMTP_PASS || process.env.SMTP_PASSWORD || process.env.SMTP_APP_PASSWORD || process.env.MAIL_PASS)
+  );
+
   return {
     host,
     port,
@@ -23,6 +97,8 @@ export async function resolveSmtpConfig() {
     pass,
     from: from || user,
     configured: Boolean(host && user && pass),
+    missing,
+    source: hasVault ? "vault" : hasEnv ? "env" : "none",
   };
 }
 
@@ -49,8 +125,9 @@ function escapeHtml(value = "") {
 export async function sendPasswordResetEmail({ toEmail, name, role, newPassword, loginUrl = "" }) {
   const smtp = await resolveSmtpConfig();
   if (!smtp.configured) {
+    const missingHint = smtp.missing?.length ? ` Missing: ${smtp.missing.join(", ")}.` : "";
     const err = new Error(
-      "Email delivery (SMTP) is not configured yet. Ask your Super Admin to configure SMTP Host, Username & App Password in Settings -> API Vault (or set SMTP_HOST, SMTP_USER, SMTP_PASS environment variables)."
+      `Email delivery (SMTP) is not configured yet.${missingHint} Open Settings -> API Vault as Super Admin, fill SMTP Host, Username & App Password, and click "Save Encrypted API Keys".`
     );
     err.status = 400;
     throw err;
@@ -106,33 +183,48 @@ export async function sendPasswordResetEmail({ toEmail, name, role, newPassword,
     (loginUrl ? `Login URL: ${loginUrl}\n\n` : "") +
     `Please sign in and update your password immediately from Profile -> Change Password.`;
 
-  await transporter.sendMail({
-    from: smtp.from,
-    to: toEmail,
-    subject: "[Big Leap OS] Your New Login Password",
-    html,
-    text,
-  });
+  try {
+    await transporter.sendMail({
+      from: smtp.from,
+      to: toEmail,
+      subject: "[Big Leap OS] Your New Login Password",
+      html,
+      text,
+    });
+  } catch (mailErr) {
+    const err = new Error(formatSmtpSendError(mailErr));
+    err.status = 400;
+    throw err;
+  }
 
   return { ok: true, recipient: toEmail };
 }
 
-export async function sendSmtpTestEmail({ toEmail }) {
-  const smtp = await resolveSmtpConfig();
+export async function sendSmtpTestEmail({ toEmail, overrides = {} } = {}) {
+  const smtp = await resolveSmtpConfig(overrides);
   if (!smtp.configured) {
-    const err = new Error("SMTP Host, Username/Email, and App Password are required before testing.");
+    const missingHint = smtp.missing?.length ? ` Missing: ${smtp.missing.join(", ")}.` : "";
+    const err = new Error(
+      `Cannot send test email yet.${missingHint} Fill in SMTP Host, Username / Email, and App Password.`
+    );
     err.status = 400;
     throw err;
   }
   const recipient = String(toEmail || smtp.user).trim();
   const transporter = createSmtpTransporter(smtp);
-  await transporter.sendMail({
-    from: smtp.from,
-    to: recipient,
-    subject: "[Big Leap OS] SMTP Email Test Successful",
-    text: "Your Big Leap OS SMTP configuration works! Approval emails and Forgot Password resets will deliver to this inbox.",
-  });
-  return { ok: true, recipient };
+  try {
+    await transporter.sendMail({
+      from: smtp.from,
+      to: recipient,
+      subject: "[Big Leap OS] SMTP Email Test Successful",
+      text: "Your Big Leap OS SMTP configuration works! Approval emails and Forgot Password resets will deliver to this inbox.",
+    });
+  } catch (mailErr) {
+    const err = new Error(formatSmtpSendError(mailErr));
+    err.status = 400;
+    throw err;
+  }
+  return { ok: true, recipient, resolvedConfig: smtp };
 }
 
 const TOKEN_SECRET = process.env.ENCRYPTION_KEY || "bigleap-approval-signing-secret";

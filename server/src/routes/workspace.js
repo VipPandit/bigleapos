@@ -58,7 +58,7 @@ import {
   getLastMigrationStatus,
   getMongoStorageBreakdown,
 } from "../services/cloudinaryStorage.js";
-import { resolveSmtpConfig, sendSmtpTestEmail } from "../services/notifications.js";
+import { inferSmtpHostFromEmail, resolveSmtpConfig, sendSmtpTestEmail } from "../services/notifications.js";
 
 export const workspaceRouter = Router();
 
@@ -933,6 +933,14 @@ workspaceRouter.get("/settings", requireAdmin, async (_req, res, next) => {
         smtp: Boolean(smtpCfg.configured),
         cloudinary: Boolean(cloudinaryCfg.configured),
       },
+      smtpStatus: {
+        configured: Boolean(smtpCfg.configured),
+        source: smtpCfg.source || "none",
+        missing: smtpCfg.missing || [],
+        host: smtpCfg.host || "",
+        port: String(smtpCfg.port || 587),
+        user: smtpCfg.user || "",
+      },
     });
   } catch (err) {
     next(err);
@@ -961,9 +969,19 @@ workspaceRouter.put("/settings/keys", requireAdmin, async (req, res, next) => {
     const prev = row ? decryptJson(row.valueEncrypted) : {};
     const nextKeys = { ...prev };
     for (const [k, v] of Object.entries(req.body || {})) {
-      if (typeof v === "string" && !v.includes("••••") && v.trim() !== "") {
-        nextKeys[k] = v.trim();
+      if ((typeof v === "string" || typeof v === "number") && !String(v).includes("••••")) {
+        const trimmed = String(v).trim();
+        if (trimmed !== "") {
+          nextKeys[k] = trimmed;
+        }
       }
+    }
+    if (!nextKeys.smtpHost && nextKeys.smtpUser) {
+      const inferred = inferSmtpHostFromEmail(nextKeys.smtpUser);
+      if (inferred) nextKeys.smtpHost = inferred;
+    }
+    if (!nextKeys.smtpPort && nextKeys.smtpUser) {
+      nextKeys.smtpPort = "587";
     }
     await Setting.updateOne(
       { key: "api_keys" },
@@ -971,14 +989,23 @@ workspaceRouter.put("/settings/keys", requireAdmin, async (req, res, next) => {
       { upsert: true }
     );
 
-    const cfg = await getCloudinaryConfig();
+    const [cfg, smtpCfg] = await Promise.all([getCloudinaryConfig(), resolveSmtpConfig()]);
     let migrationStarted = false;
     if (cfg.configured) {
       migrationStarted = true;
       void ensureCloudinaryMigratedInBackground({ reason: "keys_saved" });
     }
 
-    res.json({ ok: true, apiKeysMasked: maskCredentialsObject(nextKeys), migrationStarted });
+    res.json({
+      ok: true,
+      apiKeysMasked: maskCredentialsObject(nextKeys),
+      migrationStarted,
+      smtpStatus: {
+        configured: Boolean(smtpCfg.configured),
+        source: smtpCfg.source || "none",
+        missing: smtpCfg.missing || [],
+      },
+    });
   } catch (err) {
     next(err);
   }
@@ -986,9 +1013,41 @@ workspaceRouter.put("/settings/keys", requireAdmin, async (req, res, next) => {
 
 workspaceRouter.post("/settings/test-smtp", requireAdmin, async (req, res, next) => {
   try {
-    const toEmail = String(req.body?.toEmail || req.user?.email || "").trim();
-    const result = await sendSmtpTestEmail({ toEmail });
-    res.json(result);
+    const body = req.body || {};
+    const toEmail = String(body.toEmail || body.smtpUser || req.user?.email || "").trim();
+    const overrides = {
+      smtpHost: typeof body.smtpHost === "string" ? body.smtpHost : "",
+      smtpPort: typeof body.smtpPort === "string" || typeof body.smtpPort === "number" ? String(body.smtpPort) : "",
+      smtpUser: typeof body.smtpUser === "string" ? body.smtpUser : "",
+      smtpPass: typeof body.smtpPass === "string" ? body.smtpPass : "",
+      smtpFrom: typeof body.smtpFrom === "string" ? body.smtpFrom : "",
+    };
+    const result = await sendSmtpTestEmail({ toEmail, overrides });
+
+    // Auto-save working SMTP credentials entered in the form so Forgot Password works immediately
+    const hasUnsavedInputs =
+      (overrides.smtpHost && !overrides.smtpHost.includes("••••")) ||
+      (overrides.smtpUser && !overrides.smtpUser.includes("••••")) ||
+      (overrides.smtpPass && !overrides.smtpPass.includes("••••"));
+    if (hasUnsavedInputs && result.resolvedConfig?.configured) {
+      const row = await Setting.findOne({ key: "api_keys" }).lean();
+      const prev = row ? decryptJson(row.valueEncrypted) : {};
+      const nextKeys = {
+        ...prev,
+        smtpHost: result.resolvedConfig.host,
+        smtpPort: String(result.resolvedConfig.port || 587),
+        smtpUser: result.resolvedConfig.user,
+        smtpPass: result.resolvedConfig.pass,
+        smtpFrom: result.resolvedConfig.from,
+      };
+      await Setting.updateOne(
+        { key: "api_keys" },
+        { $set: { valueEncrypted: encryptJson(nextKeys), isSecret: true } },
+        { upsert: true }
+      );
+    }
+
+    res.json({ ok: true, recipient: result.recipient, saved: true });
   } catch (err) {
     next(err);
   }

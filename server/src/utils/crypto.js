@@ -59,7 +59,11 @@ export function maskSecret(value) {
 export function maskCredentialsObject(creds) {
   const out = {};
   for (const [k, v] of Object.entries(creds || {})) {
-    if (typeof v === "string" && (k.toLowerCase().includes("token") || k.toLowerCase().includes("secret") || k.toLowerCase().includes("key"))) {
+    const lk = k.toLowerCase();
+    if (
+      typeof v === "string" &&
+      (lk.includes("token") || lk.includes("secret") || lk.includes("key") || lk.includes("pass"))
+    ) {
       out[k] = maskSecret(v);
     } else {
       out[k] = v;
