@@ -10,7 +10,7 @@ type LoginPortalProps = {
 
 export function LoginPortal({ mode, onSwitchMode, onSuccess }: LoginPortalProps) {
   const isAdmin = mode === "admin";
-  const [email, setEmail] = useState(isAdmin ? "superadmin@bigleap.in" : "");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -26,7 +26,7 @@ export function LoginPortal({ mode, onSwitchMode, onSuccess }: LoginPortalProps)
     setForgotOpen(false);
     setForgotError(null);
     setForgotSuccess(null);
-    setEmail(next === "admin" ? "superadmin@bigleap.in" : "");
+    setEmail("");
     onSwitchMode(next);
   }
 
@@ -135,7 +135,7 @@ export function LoginPortal({ mode, onSwitchMode, onSuccess }: LoginPortalProps)
                     required
                     value={forgotEmail}
                     onChange={(e) => setForgotEmail(e.target.value)}
-                    placeholder="superadmin@bigleap.in"
+                    placeholder="admin@company.com"
                     className="w-full pl-9 pr-3 py-2.5 rounded-lg bg-slate-800 border border-slate-700 text-sm text-white focus:border-violet-500 outline-none"
                   />
                 </div>
@@ -174,7 +174,7 @@ export function LoginPortal({ mode, onSwitchMode, onSuccess }: LoginPortalProps)
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="superadmin@bigleap.in"
+                    placeholder="admin@company.com"
                     className="w-full pl-9 pr-3 py-2.5 rounded-lg bg-slate-800 border border-slate-700 text-sm text-white focus:border-violet-500 outline-none"
                   />
                 </div>
@@ -214,12 +214,6 @@ export function LoginPortal({ mode, onSwitchMode, onSuccess }: LoginPortalProps)
               </button>
             </form>
           )}
-
-          <div className="p-3 rounded-lg bg-slate-800/70 border border-slate-700 text-[11px] text-slate-300 space-y-1">
-            <div className="font-semibold text-violet-300">Default Super Admin Credentials</div>
-            <div>Email: <code className="text-white">superadmin@bigleap.in</code></div>
-            <div>Password: <code className="text-white">Admin@123</code></div>
-          </div>
 
           <div className="pt-2 border-t border-slate-800 text-center">
             <button
