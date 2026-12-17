@@ -1029,7 +1029,15 @@ export function ChatProvider({
     if (!user?.id) return;
     try {
       const res = await api.getChatBootstrap();
-      setChannels(res.channels || []);
+      const nextChannels = res.channels || [];
+      setChannels(nextChannels);
+      if (
+        activeChannelRef.current &&
+        nextChannels.length > 0 &&
+        !nextChannels.some((c: any) => c.id === activeChannelRef.current)
+      ) {
+        setActiveChannelId(nextChannels[0]?.id || "ch-general");
+      }
       setProjects(res.projects || []);
       setTeamUsers(res.users || []);
       const serverNotifs = res.notifications || [];
@@ -1432,6 +1440,36 @@ export function ChatProvider({
         } catch {}
       });
       es.addEventListener("channel_created", () => {
+        refreshBootstrap();
+      });
+      es.addEventListener("channel_updated", (ev: MessageEvent) => {
+        try {
+          const updated = JSON.parse(ev.data || "{}");
+          if (updated?.id) {
+            setChannels((prev) => {
+              const exists = prev.some((c) => c.id === updated.id);
+              return exists
+                ? prev.map((c) => (c.id === updated.id ? { ...c, ...updated } : c))
+                : [...prev, updated];
+            });
+          } else {
+            refreshBootstrap();
+          }
+        } catch {
+          refreshBootstrap();
+        }
+      });
+      es.addEventListener("channel_removed", (ev: MessageEvent) => {
+        try {
+          const payload = JSON.parse(ev.data || "{}");
+          const removedId = String(payload?.channelId || "");
+          if (removedId) {
+            setChannels((prev) => prev.filter((c) => c.id !== removedId));
+            if (activeChannelRef.current === removedId) {
+              setActiveChannelId("ch-general");
+            }
+          }
+        } catch {}
         refreshBootstrap();
       });
       es.addEventListener("notification", (ev: MessageEvent) => {

@@ -31,6 +31,8 @@ import {
   Trash2,
   Upload,
   UserCheck,
+  UserMinus,
+  UserPlus,
   Users,
   Video,
   Volume2,
@@ -253,11 +255,17 @@ export function TeamChatPanel({
   } | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [channelForm, setChannelForm] = useState({
+    mode: "custom" as "custom" | "project" | "general",
     clientId: "",
+    customProjectName: "",
     name: "",
     description: "",
     memberUserIds: [] as string[],
   });
+  const [updatingMembers, setUpdatingMembers] = useState(false);
+  const [editChannelOpen, setEditChannelOpen] = useState(false);
+  const [editChannelForm, setEditChannelForm] = useState({ name: "", customProjectName: "" });
+  const [savingChannelEdit, setSavingChannelEdit] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -328,7 +336,7 @@ export function TeamChatPanel({
   );
 
   const projectChannels = useMemo(
-    () => sortedChannels.filter((c) => c.type === "project"),
+    () => sortedChannels.filter((c) => c.type === "project" || c.type === "custom"),
     [sortedChannels]
   );
   const generalChannels = useMemo(
@@ -383,15 +391,21 @@ export function TeamChatPanel({
   useEffect(() => {
     if (initialCreateProject) {
       setChannelForm({
+        mode: initialCreateProject.clientId ? "project" : "custom",
         clientId: initialCreateProject.clientId || "",
+        customProjectName: initialCreateProject.clientName || "",
         name: initialCreateProject.clientName || initialCreateProject.clientId || "",
-        description: `Project channel for ${initialCreateProject.clientName || initialCreateProject.clientId}`,
-        memberUserIds: [],
+        description: `Channel for ${initialCreateProject.clientName || initialCreateProject.clientId}`,
+        memberUserIds: teamUsers.filter((u) => u.id !== user?.id).map((u) => String(u.id)),
       });
       setCreateChannelOpen(true);
       onClearInitialCreateProject?.();
     }
   }, [initialCreateProject]);
+
+  useEffect(() => {
+    setEditChannelOpen(false);
+  }, [activeChannelId]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -798,27 +812,110 @@ export function TeamChatPanel({
     }
   }
 
+  function openCreateChannelModal(defaultMode: "custom" | "project" = "custom") {
+    const firstProj = projects[0] || null;
+    const otherUserIds = teamUsers.filter((u) => String(u.id) !== String(user?.id)).map((u) => String(u.id));
+    setChannelForm({
+      mode: defaultMode,
+      clientId: defaultMode === "project" ? firstProj?.id || "" : "",
+      customProjectName: "",
+      name: defaultMode === "project" ? firstProj?.name || "" : "",
+      description: "",
+      memberUserIds: defaultMode === "project" ? otherUserIds : [],
+    });
+    setCreateChannelOpen(true);
+  }
+
   async function handleCreateChannel(e: React.FormEvent) {
     e.preventDefault();
     if (!channelForm.name.trim()) return;
     setCreatingChannel(true);
     setChatError("");
     try {
+      const otherUsers = teamUsers.filter((u) => String(u.id) !== String(user?.id)).map((u) => String(u.id));
+      const selectedSet = new Set(channelForm.memberUserIds.map(String));
+      const excludedIds =
+        channelForm.mode === "project" ? otherUsers.filter((uid) => !selectedSet.has(uid)) : [];
       const res = await api.createChatChannel({
         name: channelForm.name.trim(),
-        type: channelForm.clientId ? "project" : "general",
-        clientId: channelForm.clientId || undefined,
+        type: channelForm.mode,
+        clientId: channelForm.mode === "project" ? channelForm.clientId || undefined : undefined,
+        customProjectName:
+          channelForm.mode === "project"
+            ? channelForm.customProjectName.trim() || undefined
+            : channelForm.mode === "custom"
+            ? channelForm.customProjectName.trim() || undefined
+            : undefined,
         description: channelForm.description.trim(),
         memberUserIds: channelForm.memberUserIds,
+        excludedUserIds: excludedIds,
       });
       setCreateChannelOpen(false);
-      setChannelForm({ clientId: "", name: "", description: "", memberUserIds: [] });
+      setChannelForm({
+        mode: "custom",
+        clientId: "",
+        customProjectName: "",
+        name: "",
+        description: "",
+        memberUserIds: [],
+      });
       await onRefresh();
       if (res.channel?.id) onSelectChannel(res.channel.id);
     } catch (err: any) {
       setChatError(err?.message || "Could not create channel");
     } finally {
       setCreatingChannel(false);
+    }
+  }
+
+  async function handleRemoveChannelMember(userId: string) {
+    if (!activeChannel?.id || updatingMembers) return;
+    setUpdatingMembers(true);
+    setChatError("");
+    try {
+      await api.updateChannelMembers(activeChannel.id, { removeUserIds: [userId] });
+      await onRefresh();
+      if (String(userId) === String(user?.id)) {
+        setShowMembersBar(false);
+        onSelectChannel("ch-general");
+      }
+    } catch (err: any) {
+      setChatError(err?.message || "Could not remove user from channel");
+    } finally {
+      setUpdatingMembers(false);
+    }
+  }
+
+  async function handleAddChannelMember(userId: string) {
+    if (!activeChannel?.id || updatingMembers) return;
+    setUpdatingMembers(true);
+    setChatError("");
+    try {
+      await api.updateChannelMembers(activeChannel.id, { addUserIds: [userId] });
+      await onRefresh();
+    } catch (err: any) {
+      setChatError(err?.message || "Could not add user to channel");
+    } finally {
+      setUpdatingMembers(false);
+    }
+  }
+
+  async function handleSaveChannelMeta(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeChannel?.id || !editChannelForm.name.trim() || savingChannelEdit) return;
+    setSavingChannelEdit(true);
+    setChatError("");
+    try {
+      await api.updateChatChannel(activeChannel.id, {
+        name: editChannelForm.name.trim(),
+        customProjectName: editChannelForm.customProjectName.trim(),
+      });
+      setEditChannelOpen(false);
+      await onRefresh();
+    } catch (err: any) {
+      setChatError(err?.message || "Could not update channel details");
+    } finally {
+      setSavingChannelEdit(false);
     }
   }
 
@@ -906,17 +1003,9 @@ export function TeamChatPanel({
             </div>
             <button
               type="button"
-              onClick={() => {
-                setChannelForm({
-                  clientId: projects[0]?.id || "",
-                  name: projects[0]?.name || "",
-                  description: "",
-                  memberUserIds: [],
-                });
-                setCreateChannelOpen(true);
-              }}
+              onClick={() => openCreateChannelModal("custom")}
               className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold inline-flex items-center gap-1 shrink-0"
-              title="Create Project Channel"
+              title="Create Custom or Project Channel"
             >
               <Plus className="h-3.5 w-3.5" /> Channel
             </button>
@@ -1002,19 +1091,11 @@ export function TeamChatPanel({
             <div>
               <div className="px-2 pb-1 flex items-center justify-between">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                  Project Channels ({projectChannels.length})
+                  Project & Custom Channels ({projectChannels.length})
                 </span>
                 <button
                   type="button"
-                  onClick={() => {
-                    setChannelForm({
-                      clientId: projects[0]?.id || "",
-                      name: projects[0]?.name || "",
-                      description: "",
-                      memberUserIds: [],
-                    });
-                    setCreateChannelOpen(true);
-                  }}
+                  onClick={() => openCreateChannelModal("custom")}
                   className="text-[10px] text-emerald-400 hover:underline font-semibold"
                 >
                   + New
@@ -1022,7 +1103,7 @@ export function TeamChatPanel({
               </div>
               {projectChannels.length === 0 ? (
                 <div className="px-2.5 py-2 text-[11px] text-slate-500">
-                  No project channel yet. Click + New!
+                  No project/custom channel yet. Click + New!
                 </div>
               ) : (
                 projectChannels.map((c) => (
@@ -1042,15 +1123,14 @@ export function TeamChatPanel({
                     <div className="flex items-center gap-2 min-w-0">
                       <span
                         className="h-2.5 w-2.5 rounded-full shrink-0"
-                        style={{ backgroundColor: c.color || "#6366f1" }}
+                        style={{ backgroundColor: c.color || (c.type === "custom" ? "#7c3aed" : "#6366f1") }}
                       />
                       <div className="min-w-0 text-left">
                         <div className="truncate">#{c.slug || c.name}</div>
-                        {c.clientName && (
-                          <div className="text-[10px] text-slate-400 truncate">
-                            {c.clientName} • {c.memberCount} members
-                          </div>
-                        )}
+                        <div className="text-[10px] text-slate-400 truncate">
+                          {c.clientName ? `${c.clientName} • ` : "Custom • "}
+                          {c.memberCount} members
+                        </div>
                       </div>
                     </div>
                     {c.unreadCount > 0 && (
@@ -1153,7 +1233,7 @@ export function TeamChatPanel({
                       : `#${activeChannel.slug || activeChannel.name}`
                     : "#general"}
                 </span>
-                {activeChannel?.clientName && activeChannel.type === "project" && (
+                {activeChannel?.clientName && (activeChannel.type === "project" || activeChannel.type === "custom") && (
                   <span className="px-1.5 py-0.5 rounded bg-white/10 text-[10px] font-medium truncate">
                     {activeChannel.clientName}
                   </span>
@@ -1191,7 +1271,8 @@ export function TeamChatPanel({
                     ) : (
                       <>
                         {activeChannelOnlineCount > 0 ? `${activeChannelOnlineCount} online • ` : ""}
-                        {activeChannel?.memberCount || teamUsers.length} members receive Chrome alerts
+                        {activeChannel?.memberCount || teamUsers.length} members
+                        {activeChannel?.id !== "ch-general" ? " • Add / Remove Users" : ""}
                       </>
                     )}
                   </span>
@@ -1403,6 +1484,26 @@ export function TeamChatPanel({
               </button>
             )}
 
+            {activeChannel && activeChannel.type !== "dm" && (
+              <button
+                type="button"
+                onClick={() => setShowMembersBar((v) => !v)}
+                className={`px-2 py-1 rounded-md text-[10px] font-semibold inline-flex items-center gap-1 ${
+                  showMembersBar
+                    ? "bg-indigo-500 text-white"
+                    : "bg-white/10 hover:bg-white/20 text-slate-200"
+                }`}
+                title="View, add, or remove channel users"
+              >
+                <Users className="h-3.5 w-3.5" />
+                {variant !== "dock" && (
+                  <span className="hidden md:inline">
+                    {activeChannel.id === "ch-general" ? "Members" : "Users"}
+                  </span>
+                )}
+              </button>
+            )}
+
             {activeChannel && activeChannel.id !== "ch-general" && (isAdmin || activeChannel.createdById === user?.id) && (
               <button
                 type="button"
@@ -1449,17 +1550,12 @@ export function TeamChatPanel({
               <button
                 type="button"
                 onClick={() => {
-                  setChannelForm({
-                    clientId: projects[0]?.id || "",
-                    name: projects[0]?.name || "",
-                    description: "",
-                    memberUserIds: [],
-                  });
-                  setCreateChannelOpen((v) => !v);
+                  if (createChannelOpen) setCreateChannelOpen(false);
+                  else openCreateChannelModal("custom");
                 }}
                 className="shrink-0 px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold inline-flex items-center gap-1"
               >
-                <Plus className="h-3 w-3" /> Project Channel
+                <Plus className="h-3 w-3" /> New Channel
               </button>
 
               {sortedChannels.map((c) => {
@@ -1534,112 +1630,356 @@ export function TeamChatPanel({
           </div>
         )}
 
-        {/* Members Chrome Notification Info Drawer */}
-        {showMembersBar && activeChannel && (
-          <div className="px-4 py-2.5 bg-indigo-50 border-b border-indigo-100 text-[11px] space-y-1.5 shrink-0 max-h-32 overflow-y-auto">
-            <div className="font-bold text-indigo-900 flex items-center justify-between">
-              <span>Chrome Notification Recipients ({activeChannel.members?.length || 0})</span>
-              <button type="button" onClick={() => setShowMembersBar(false)} className="text-indigo-500">
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            <div className="flex flex-wrap gap-1">
-              {(activeChannel.members || []).map((m: any) => (
-                <span
-                  key={m.id}
-                  className="px-2 py-0.5 rounded-full bg-white border border-indigo-200 text-indigo-800 font-medium"
+        {/* Members Management & Channel Edit Drawer */}
+        {showMembersBar && activeChannel && activeChannel.type !== "dm" && (
+          <div className="px-4 py-3 bg-indigo-50 border-b border-indigo-200 text-[11px] space-y-2.5 shrink-0 max-h-60 overflow-y-auto">
+            <div className="font-bold text-indigo-950 flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5">
+                <Users className="h-3.5 w-3.5 text-indigo-600" />
+                <span>Channel Members ({activeChannel.members?.length || 0})</span>
+                {activeChannel.id !== "ch-general" && (
+                  <span className="text-[10px] font-medium text-indigo-600">
+                    • Add or remove users anytime
+                  </span>
+                )}
+              </span>
+              <div className="flex items-center gap-2">
+                {activeChannel.id !== "ch-general" &&
+                  (isAdmin || activeChannel.createdById === user?.id) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditChannelForm({
+                          name: activeChannel.rawName || activeChannel.name || "",
+                          customProjectName: activeChannel.clientName || "",
+                        });
+                        setEditChannelOpen((v) => !v);
+                      }}
+                      className="px-2 py-0.5 rounded bg-white border border-indigo-200 text-indigo-700 hover:bg-indigo-100 text-[10px] font-semibold inline-flex items-center gap-1"
+                    >
+                      <Pencil className="h-2.5 w-2.5" />
+                      <span>{editChannelOpen ? "Close Edit" : "Edit Channel / Project Name"}</span>
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  onClick={() => setShowMembersBar(false)}
+                  className="text-indigo-500 hover:text-indigo-800"
                 >
-                  {m.name} ({m.role === "user" ? "Project Member" : "Admin"})
-                </span>
-              ))}
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
+
+            {editChannelOpen && activeChannel.id !== "ch-general" && (
+              <form
+                onSubmit={handleSaveChannelMeta}
+                className="p-2.5 rounded-lg bg-white border border-indigo-200 grid grid-cols-1 sm:grid-cols-3 gap-2 items-end"
+              >
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                    Channel Name *
+                  </label>
+                  <input
+                    required
+                    value={editChannelForm.name}
+                    onChange={(e) => setEditChannelForm({ ...editChannelForm, name: e.target.value })}
+                    className="w-full px-2 py-1 border border-slate-200 rounded text-[11px]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                    Custom Project Name
+                  </label>
+                  <input
+                    value={editChannelForm.customProjectName}
+                    onChange={(e) =>
+                      setEditChannelForm({ ...editChannelForm, customProjectName: e.target.value })
+                    }
+                    placeholder="Optional project label"
+                    className="w-full px-2 py-1 border border-slate-200 rounded text-[11px]"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={savingChannelEdit}
+                  className="px-3 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] disabled:opacity-50"
+                >
+                  {savingChannelEdit ? "Saving..." : "Save Name"}
+                </button>
+              </form>
+            )}
+
+            {/* Current Members with Remove Button */}
+            <div className="flex flex-wrap gap-1.5">
+              {(activeChannel.members || []).map((m: any) => {
+                const isSelf = String(m.id) === String(user?.id);
+                const canRemove =
+                  activeChannel.id !== "ch-general" &&
+                  (activeChannel.members?.length || 0) > 1 &&
+                  (isAdmin || activeChannel.createdById === user?.id || isSelf);
+                const liveOnline =
+                  teamUsers.find((u) => String(u.id) === String(m.id))?.online ?? m.online;
+                return (
+                  <span
+                    key={m.id}
+                    className="inline-flex items-center gap-1.5 pl-2 pr-1.5 py-0.5 rounded-full bg-white border border-indigo-200 text-indigo-900 font-medium"
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                        liveOnline ? "bg-emerald-500" : "bg-slate-400"
+                      }`}
+                    />
+                    <span>
+                      {m.name} ({m.role === "user" ? m.jobTitle || "Member" : "Admin"})
+                    </span>
+                    {canRemove && (
+                      <button
+                        type="button"
+                        disabled={updatingMembers}
+                        onClick={() => handleRemoveChannelMember(String(m.id))}
+                        title={isSelf ? "Leave this channel" : `Remove ${m.name} from channel`}
+                        className="ml-0.5 p-0.5 rounded-full text-rose-500 hover:bg-rose-100 hover:text-rose-700 disabled:opacity-40"
+                      >
+                        <UserMinus className="h-3 w-3" />
+                      </button>
+                    )}
+                  </span>
+                );
+              })}
+            </div>
+
+            {/* Quick Add Users Not Yet in This Channel */}
+            {activeChannel.id !== "ch-general" &&
+              (isAdmin || activeChannel.createdById === user?.id) &&
+              (() => {
+                const currentIds = new Set((activeChannel.members || []).map((m: any) => String(m.id)));
+                const availableToAdd = teamUsers.filter((u) => !currentIds.has(String(u.id)));
+                if (availableToAdd.length === 0) return null;
+                return (
+                  <div className="pt-1.5 border-t border-indigo-200/70 space-y-1">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-700 flex items-center gap-1">
+                      <UserPlus className="h-3 w-3" />
+                      <span>Add Users to Channel</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {availableToAdd.map((u) => (
+                        <button
+                          key={u.id}
+                          type="button"
+                          disabled={updatingMembers}
+                          onClick={() => handleAddChannelMember(String(u.id))}
+                          className="px-2 py-0.5 rounded-full bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-800 font-semibold inline-flex items-center gap-1 disabled:opacity-40"
+                        >
+                          <Plus className="h-2.5 w-2.5" />
+                          <span>{u.name}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
           </div>
         )}
 
-        {/* Create Project Channel Form */}
+        {/* Create Custom / Project Channel Form */}
         {createChannelOpen && (
           <form
             onSubmit={handleCreateChannel}
-            className="p-3.5 bg-emerald-50/70 border-b border-emerald-200 space-y-2.5 text-xs shrink-0 max-h-72 overflow-y-auto"
+            className="p-3.5 bg-emerald-50/70 border-b border-emerald-200 space-y-2.5 text-xs shrink-0 max-h-80 overflow-y-auto"
           >
             <div className="flex items-center justify-between font-bold text-emerald-900">
-              <span>Create Project / Team Channel</span>
+              <span>Create Custom / Project Channel</span>
               <button type="button" onClick={() => setCreateChannelOpen(false)}>
                 <X className="h-4 w-4 text-emerald-700" />
               </button>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <div>
-                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-                  Link Project (Auto-adds Project Team)
-                </label>
-                <select
-                  value={channelForm.clientId}
-                  onChange={(e) => {
-                    const cid = e.target.value;
-                    const proj = projects.find((p) => p.id === cid);
-                    setChannelForm({
-                      ...channelForm,
-                      clientId: cid,
-                      name: proj ? proj.name : channelForm.name,
-                    });
+
+            {/* Channel Mode Switcher */}
+            <div className="grid grid-cols-3 gap-1.5 text-[11px]">
+              {(
+                [
+                  { id: "custom", label: "Custom Channel" },
+                  { id: "project", label: "Link Existing Project" },
+                  { id: "general", label: "All Team (Open)" },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => {
+                    const firstProj = projects[0] || null;
+                    const allOthers = teamUsers
+                      .filter((u) => String(u.id) !== String(user?.id))
+                      .map((u) => String(u.id));
+                    setChannelForm((prev) => ({
+                      ...prev,
+                      mode: m.id,
+                      clientId: m.id === "project" ? prev.clientId || firstProj?.id || "" : "",
+                      name:
+                        m.id === "project" && !prev.name
+                          ? firstProj?.name || ""
+                          : prev.name,
+                      memberUserIds:
+                        m.id === "project" ? allOthers : m.id === "custom" ? prev.memberUserIds : [],
+                    }));
                   }}
-                  className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white"
+                  className={`px-2 py-1.5 rounded-lg border font-semibold transition-colors ${
+                    channelForm.mode === m.id
+                      ? "bg-emerald-600 text-white border-emerald-600"
+                      : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                  }`}
                 >
-                  <option value="">General Team Channel (All Users)</option>
-                  {projects.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Channel Name *</label>
+                  {m.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {channelForm.mode === "project" ? (
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                    Select Existing Project
+                  </label>
+                  <select
+                    value={channelForm.clientId}
+                    onChange={(e) => {
+                      const cid = e.target.value;
+                      const proj = projects.find((p) => p.id === cid);
+                      setChannelForm({
+                        ...channelForm,
+                        clientId: cid,
+                        name: proj ? proj.name : channelForm.name,
+                      });
+                    }}
+                    className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white"
+                  >
+                    {projects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : channelForm.mode === "custom" ? (
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                    Custom Project Name (Optional)
+                  </label>
+                  <input
+                    value={channelForm.customProjectName}
+                    onChange={(e) =>
+                      setChannelForm({ ...channelForm, customProjectName: e.target.value })
+                    }
+                    placeholder="e.g. Diwali Campaign, New Brand..."
+                    className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white"
+                  />
+                </div>
+              ) : null}
+              <div className={channelForm.mode === "general" ? "sm:col-span-2" : ""}>
+                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                  Channel Name *
+                </label>
                 <input
                   required
                   value={channelForm.name}
                   onChange={(e) => setChannelForm({ ...channelForm, name: e.target.value })}
-                  placeholder="e.g. maynards-campaign"
+                  placeholder={
+                    channelForm.mode === "custom"
+                      ? "e.g. design-team, client-sync..."
+                      : "e.g. maynards-campaign"
+                  }
                   className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white"
                 />
               </div>
             </div>
+
+            {channelForm.mode === "project" && (
+              <input
+                value={channelForm.customProjectName}
+                onChange={(e) =>
+                  setChannelForm({ ...channelForm, customProjectName: e.target.value })
+                }
+                placeholder="Custom display Project Name (optional — overrides default project badge)"
+                className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white"
+              />
+            )}
+
             <input
               value={channelForm.description}
               onChange={(e) => setChannelForm({ ...channelForm, description: e.target.value })}
               placeholder="Channel purpose / topic (optional)"
               className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white"
             />
-            {teamUsers.filter((u) => u.id !== user?.id).length > 0 && (
-              <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto">
-                {teamUsers
-                  .filter((u) => u.id !== user?.id)
-                  .map((u) => {
-                    const checked = channelForm.memberUserIds.includes(u.id);
-                    return (
-                      <label
-                        key={u.id}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-slate-200 cursor-pointer text-[10px]"
+
+            {channelForm.mode !== "general" &&
+              teamUsers.filter((u) => String(u.id) !== String(user?.id)).length > 0 && (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className="font-bold text-slate-600">
+                      Channel Members ({channelForm.memberUserIds.length + 1} including you)
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setChannelForm((prev) => ({
+                            ...prev,
+                            memberUserIds: teamUsers
+                              .filter((u) => String(u.id) !== String(user?.id))
+                              .map((u) => String(u.id)),
+                          }))
+                        }
+                        className="text-emerald-700 font-semibold hover:underline"
                       >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() =>
-                            setChannelForm({
-                              ...channelForm,
-                              memberUserIds: checked
-                                ? channelForm.memberUserIds.filter((id) => id !== u.id)
-                                : [...channelForm.memberUserIds, u.id],
-                            })
-                          }
-                        />
-                        <span>{u.name}</span>
-                      </label>
-                    );
-                  })}
-              </div>
-            )}
+                        Select All
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setChannelForm((prev) => ({ ...prev, memberUserIds: [] }))
+                        }
+                        className="text-slate-500 font-semibold hover:underline"
+                      >
+                        Clear (Only Me)
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto">
+                    {teamUsers
+                      .filter((u) => String(u.id) !== String(user?.id))
+                      .map((u) => {
+                        const uid = String(u.id);
+                        const checked = channelForm.memberUserIds.includes(uid);
+                        return (
+                          <label
+                            key={uid}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border cursor-pointer text-[10px] ${
+                              checked
+                                ? "bg-emerald-100 border-emerald-400 text-emerald-950 font-semibold"
+                                : "bg-white border-slate-200 text-slate-600"
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setChannelForm({
+                                  ...channelForm,
+                                  memberUserIds: checked
+                                    ? channelForm.memberUserIds.filter((id) => id !== uid)
+                                    : [...channelForm.memberUserIds, uid],
+                                })
+                              }
+                            />
+                            <span>{u.name}</span>
+                          </label>
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
+
             <div className="flex justify-end gap-2">
               <button
                 type="button"

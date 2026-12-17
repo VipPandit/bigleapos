@@ -329,13 +329,24 @@ export async function getChannelMemberUsers(channel, prefetchedActiveUsers = nul
   const activeUsers = Array.isArray(prefetchedActiveUsers)
     ? prefetchedActiveUsers
     : await User.find({ isActive: true }).lean();
+  const excludedSet = new Set((channel.excludedUserIds || []).map(String));
+
   if (channel.type === "general") {
-    return activeUsers;
+    if (channel.id === "ch-general") return activeUsers;
+    return activeUsers.filter((u) => !excludedSet.has(String(u._id)));
+  }
+  if (channel.type === "custom") {
+    const memberSet = new Set((channel.memberUserIds || []).map(String));
+    return activeUsers.filter((u) => {
+      const uid = String(u._id);
+      return memberSet.has(uid) && !excludedSet.has(uid);
+    });
   }
   if (channel.type === "project") {
     const explicitSet = new Set((channel.memberUserIds || []).map(String));
     return activeUsers.filter((u) => {
       const uid = String(u._id);
+      if (excludedSet.has(uid)) return false;
       if (u.role === "super_admin" || u.role === "admin") return true;
       if (channel.clientId && Array.isArray(u.assignedClients) && u.assignedClients.includes(channel.clientId)) {
         return true;
@@ -349,15 +360,23 @@ export async function getChannelMemberUsers(channel, prefetchedActiveUsers = nul
 
 export function canUserAccessChannel(user, channel) {
   if (!user || !channel) return false;
+  const uid = String(user.id || "");
+  const excludedSet = new Set((channel.excludedUserIds || []).map(String));
+  if (channel.id !== "ch-general" && excludedSet.has(uid)) {
+    return false;
+  }
   if (channel.type === "general") return true;
   if (channel.type === "dm") {
-    return (channel.memberUserIds || []).map(String).includes(String(user.id));
+    return (channel.memberUserIds || []).map(String).includes(uid);
+  }
+  if (channel.type === "custom") {
+    return (channel.memberUserIds || []).map(String).includes(uid);
   }
   if (user.role === "super_admin" || user.role === "admin") return true;
   if (channel.clientId && Array.isArray(user.assignedClients) && user.assignedClients.includes(channel.clientId)) {
     return true;
   }
-  return (channel.memberUserIds || []).map(String).includes(String(user.id));
+  return (channel.memberUserIds || []).map(String).includes(uid);
 }
 
 let generalEnsured = false;

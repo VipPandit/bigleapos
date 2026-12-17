@@ -540,12 +540,13 @@ const ChatChannelSchema = new Schema(
     id: { type: String, required: true, unique: true, index: true },
     name: { type: String, required: true },
     slug: { type: String, required: true, index: true },
-    type: { type: String, default: "project" }, // general | project | dm
+    type: { type: String, default: "project" }, // general | project | custom | dm
     clientId: { type: String, default: "", index: true },
     clientName: { type: String, default: "" },
     color: { type: String, default: "#4f46e5" },
     description: { type: String, default: "" },
     memberUserIds: { type: [String], default: [] },
+    excludedUserIds: { type: [String], default: [] },
     createdById: { type: String, default: "" },
     createdByName: { type: String, default: "" },
     lastMessageAt: { type: String, default: "" },

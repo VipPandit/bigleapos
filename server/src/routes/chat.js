@@ -304,7 +304,7 @@ chatRouter.get("/bootstrap", async (req, res, next) => {
       )
     );
 
-    const typeOrder = { general: 0, project: 1, dm: 2 };
+    const typeOrder = { general: 0, project: 1, custom: 2, dm: 3 };
     channels.sort((a, b) => {
       const ta = typeOrder[a.type] ?? 9;
       const tb = typeOrder[b.type] ?? 9;
@@ -339,18 +339,21 @@ chatRouter.get("/bootstrap", async (req, res, next) => {
   }
 });
 
-// Create a Project Channel or custom Team Channel
+// Create a Project Channel, Custom Channel (with optional Custom Project Name), or General Team Channel
 chatRouter.post("/channels", async (req, res, next) => {
   try {
     const {
       name = "",
-      type = "project",
+      type = "custom",
       clientId = "",
+      customProjectName = "",
       description = "",
       memberUserIds = [],
+      excludedUserIds = [],
     } = req.body || {};
 
-    let resolvedType = type === "general" ? "general" : "project";
+    let resolvedType =
+      type === "general" ? "general" : type === "project" ? "project" : "custom";
     let resolvedClient = null;
     if (clientId) {
       resolvedClient = await Client.findOne({ id: clientId }).lean();
@@ -363,7 +366,9 @@ chatRouter.post("/channels", async (req, res, next) => {
       resolvedType = "project";
     }
 
-    const cleanName = String(name || resolvedClient?.name || "").trim();
+    const cleanProjectLabel = String(customProjectName || "").trim().slice(0, 80);
+    const resolvedProjectName = resolvedClient?.name || cleanProjectLabel;
+    const cleanName = String(name || resolvedProjectName || "").trim();
     if (!cleanName) {
       return res.status(400).json({ error: "Channel name is required" });
     }
@@ -376,9 +381,14 @@ chatRouter.post("/channels", async (req, res, next) => {
         .slice(0, 32) || "channel";
 
     const id = `ch-${slug}-${crypto.randomBytes(2).toString("hex")}`;
+    const excludedSet = new Set(
+      (Array.isArray(excludedUserIds) ? excludedUserIds : [])
+        .map(String)
+        .filter((uid) => uid && uid !== String(req.user.id))
+    );
     const explicitMembers = Array.from(
       new Set([String(req.user.id), ...(Array.isArray(memberUserIds) ? memberUserIds.map(String) : [])])
-    );
+    ).filter((uid) => uid && !excludedSet.has(uid));
 
     const created = await ChatChannel.create({
       id,
@@ -386,12 +396,13 @@ chatRouter.post("/channels", async (req, res, next) => {
       slug,
       type: resolvedType,
       clientId: resolvedClient?.id || "",
-      clientName: resolvedClient?.name || "",
-      color: resolvedClient?.color || "#4f46e5",
+      clientName: resolvedProjectName,
+      color: resolvedClient?.color || (resolvedType === "custom" ? "#7c3aed" : "#4f46e5"),
       description:
         String(description || "").trim() ||
-        (resolvedClient ? `Project discussion channel for ${resolvedClient.name}` : "Team channel"),
+        (resolvedProjectName ? `Channel for ${resolvedProjectName}` : "Custom team channel"),
       memberUserIds: explicitMembers,
+      excludedUserIds: Array.from(excludedSet),
       createdById: String(req.user.id),
       createdByName: req.user.name,
       lastMessageAt: new Date().toISOString(),
@@ -406,8 +417,8 @@ chatRouter.post("/channels", async (req, res, next) => {
       senderUserId: String(req.user.id),
       senderName: req.user.name,
       senderRole: req.user.role,
-      text: resolvedClient
-        ? `Created project channel #${slug} for ${resolvedClient.name}. All assigned project members will receive Chrome notifications for this channel.`
+      text: resolvedProjectName
+        ? `Created channel #${slug} (${resolvedProjectName}). Members in this channel will receive instant Chrome notifications.`
         : `Created channel #${slug}.`,
     });
 
@@ -424,8 +435,8 @@ chatRouter.post("/channels", async (req, res, next) => {
         recipientUsers: others,
         actor: req.user,
         type: "channel_message",
-        title: `New Project Channel: #${slug}`,
-        message: `${req.user.name} created ${resolvedClient ? `${resolvedClient.name} channel ` : ""}#${slug}`,
+        title: `New Channel: #${slug}`,
+        message: `${req.user.name} created ${resolvedProjectName ? `${resolvedProjectName} channel ` : ""}#${slug}`,
         clientId: created.clientId,
         projectName: created.clientName,
         channelId: created.id,
@@ -433,6 +444,174 @@ chatRouter.post("/channels", async (req, res, next) => {
     }
 
     res.status(201).json({ ok: true, channel: formattedChannel });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Edit channel name, custom project name, or description
+chatRouter.patch("/channels/:id", async (req, res, next) => {
+  try {
+    const ch = await ChatChannel.findOne({ id: req.params.id });
+    if (!ch) return res.status(404).json({ error: "Channel not found" });
+    if (ch.id === "ch-general" || ch.type === "dm") {
+      return res.status(400).json({ error: "This channel cannot be renamed" });
+    }
+    if (!isAdminUser(req.user) && String(ch.createdById) !== String(req.user.id)) {
+      return res.status(403).json({ error: "Only Admin or channel creator can edit this channel" });
+    }
+
+    const { name, customProjectName, description } = req.body || {};
+    if (name !== undefined) {
+      const cleanName = String(name || "").trim();
+      if (!cleanName) return res.status(400).json({ error: "Channel name cannot be empty" });
+      ch.name = cleanName.slice(0, 80);
+      ch.slug =
+        cleanName
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/(^-|-$)/g, "")
+          .slice(0, 32) || ch.slug;
+    }
+    if (customProjectName !== undefined) {
+      ch.clientName = String(customProjectName || "").trim().slice(0, 80);
+    }
+    if (description !== undefined) {
+      ch.description = String(description || "").trim().slice(0, 240);
+    }
+    await ch.save();
+
+    const channelDoc = ch.toObject();
+    const formatted = await formatChannelForUser(channelDoc, req.user.id);
+    const members = await getChannelMemberUsers(channelDoc);
+    pushToUsers(
+      members.map((u) => String(u._id)),
+      "channel_updated",
+      formatted
+    );
+    res.json({ ok: true, channel: formatted });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Add or remove users from a channel (real-time update + removal notification)
+chatRouter.patch("/channels/:id/members", async (req, res, next) => {
+  try {
+    const ch = await ChatChannel.findOne({ id: req.params.id });
+    if (!ch) return res.status(404).json({ error: "Channel not found" });
+    if (ch.id === "ch-general" || ch.type === "dm") {
+      return res.status(400).json({ error: "Members cannot be added or removed in #general or direct messages" });
+    }
+
+    const { addUserIds = [], removeUserIds = [] } = req.body || {};
+    const addIds = Array.from(new Set((Array.isArray(addUserIds) ? addUserIds : []).map(String).filter(Boolean)));
+    const removeIds = Array.from(new Set((Array.isArray(removeUserIds) ? removeUserIds : []).map(String).filter(Boolean)));
+
+    const isSelfLeaveOnly = addIds.length === 0 && removeIds.length === 1 && removeIds[0] === String(req.user.id);
+    if (!isSelfLeaveOnly && !isAdminUser(req.user) && String(ch.createdById) !== String(req.user.id)) {
+      return res.status(403).json({ error: "Only Admin or channel creator can add or remove members" });
+    }
+
+    const activeUsers = await User.find({ isActive: true }).lean();
+    const currentMembers = await getChannelMemberUsers(ch.toObject(), activeUsers);
+    const currentMemberIds = new Set(currentMembers.map((u) => String(u._id)));
+
+    const nextMemberIds = new Set((ch.memberUserIds || []).map(String));
+    const nextExcludedIds = new Set((ch.excludedUserIds || []).map(String));
+
+    // Preserve existing members for general/project when removing specific users
+    if (ch.type === "custom" && nextMemberIds.size === 0) {
+      for (const uid of currentMemberIds) nextMemberIds.add(uid);
+    }
+
+    const addedNames = [];
+    for (const uid of addIds) {
+      nextExcludedIds.delete(uid);
+      nextMemberIds.add(uid);
+      if (!currentMemberIds.has(uid)) {
+        const uObj = activeUsers.find((u) => String(u._id) === uid);
+        if (uObj) addedNames.push(uObj.name);
+      }
+    }
+
+    const removedNames = [];
+    for (const uid of removeIds) {
+      nextMemberIds.delete(uid);
+      nextExcludedIds.add(uid);
+      if (currentMemberIds.has(uid)) {
+        const uObj = activeUsers.find((u) => String(u._id) === uid);
+        if (uObj) removedNames.push(uObj.name);
+      }
+    }
+
+    // Ensure channel stays accessible to at least 1 member
+    const previewDoc = {
+      ...ch.toObject(),
+      memberUserIds: Array.from(nextMemberIds),
+      excludedUserIds: Array.from(nextExcludedIds),
+    };
+    const nextMembers = await getChannelMemberUsers(previewDoc, activeUsers);
+    if (nextMembers.length === 0) {
+      return res.status(400).json({ error: "At least 1 member must remain in the channel" });
+    }
+
+    ch.memberUserIds = Array.from(nextMemberIds);
+    ch.excludedUserIds = Array.from(nextExcludedIds);
+
+    const actions = [];
+    if (addedNames.length > 0) actions.push(`added ${addedNames.join(", ")}`);
+    if (removedNames.length > 0) {
+      if (isSelfLeaveOnly) actions.push("left the channel");
+      else actions.push(`removed ${removedNames.join(", ")}`);
+    }
+
+    if (actions.length > 0) {
+      const noticeText = `${req.user.name} ${actions.join(" and ")}.`;
+      ch.lastMessageAt = new Date().toISOString();
+      ch.lastMessageText = noticeText;
+      ch.lastSenderName = req.user.name;
+      await ch.save();
+
+      await ChatMessage.create({
+        id: `msg-${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}`,
+        channelId: ch.id,
+        clientId: ch.clientId || "",
+        senderUserId: String(req.user.id),
+        senderName: req.user.name,
+        senderRole: req.user.role,
+        text: noticeText,
+      });
+    } else {
+      await ch.save();
+    }
+
+    const updatedDoc = ch.toObject();
+    const formatted = await formatChannelForUser(updatedDoc, req.user.id, new Map(), activeUsers);
+
+    const nextIds = nextMembers.map((u) => String(u._id));
+    pushToUsers(nextIds, "channel_updated", formatted);
+    if (removeIds.length > 0) {
+      pushToUsers(removeIds, "channel_removed", { channelId: ch.id });
+    }
+
+    const newlyAddedUsers = activeUsers.filter(
+      (u) => addIds.includes(String(u._id)) && !currentMemberIds.has(String(u._id)) && String(u._id) !== String(req.user.id)
+    );
+    if (newlyAddedUsers.length > 0) {
+      await createAndPushNotifications({
+        recipientUsers: newlyAddedUsers,
+        actor: req.user,
+        type: "channel_message",
+        title: `Added to #${ch.slug}`,
+        message: `${req.user.name} added you to ${ch.clientName ? `${ch.clientName} ` : ""}#${ch.slug}`,
+        clientId: ch.clientId || "",
+        projectName: ch.clientName || "",
+        channelId: ch.id,
+      });
+    }
+
+    res.json({ ok: true, channel: formatted });
   } catch (err) {
     next(err);
   }
@@ -533,9 +712,15 @@ chatRouter.delete("/channels/:id", async (req, res, next) => {
         }
       }
     }
+    const oldMembers = await getChannelMemberUsers(ch).catch(() => []);
     await ChatChannel.deleteOne({ id: ch.id });
     await ChatMessage.deleteMany({ channelId: ch.id });
     await deleteGridFsFiles("chat_files", { "metadata.channelId": ch.id });
+    pushToUsers(
+      oldMembers.map((u) => String(u._id)),
+      "channel_removed",
+      { channelId: ch.id }
+    );
     res.json({ ok: true, deleted: true, id: ch.id });
   } catch (err) {
     next(err);

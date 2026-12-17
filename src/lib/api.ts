@@ -700,13 +700,31 @@ export const api = {
     }>("/api/chat/bootstrap"),
   createChatChannel: (body: {
     name: string;
-    type?: "project" | "general";
+    type?: "project" | "custom" | "general";
     clientId?: string;
+    customProjectName?: string;
     description?: string;
     memberUserIds?: string[];
+    excludedUserIds?: string[];
   }) =>
     apiFetch<{ ok: boolean; channel: any }>("/api/chat/channels", {
       method: "POST",
+      body: JSON.stringify(body),
+    }),
+  updateChatChannel: (
+    channelId: string,
+    body: { name?: string; customProjectName?: string; description?: string }
+  ) =>
+    apiFetch<{ ok: boolean; channel: any }>(`/api/chat/channels/${channelId}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  updateChannelMembers: (
+    channelId: string,
+    body: { addUserIds?: string[]; removeUserIds?: string[] }
+  ) =>
+    apiFetch<{ ok: boolean; channel: any }>(`/api/chat/channels/${channelId}/members`, {
+      method: "PATCH",
       body: JSON.stringify(body),
     }),
   openDirectMessage: (targetUserId: string) =>
