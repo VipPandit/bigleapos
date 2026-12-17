@@ -41,29 +41,41 @@ function scheduleHarmonicBell(
   freq: number,
   startAt: number,
   duration: number,
-  peak: number
+  peak: number,
+  marimbaMode = false
 ) {
-  const partials: { mult: number; type: OscillatorType; weight: number }[] = [
-    { mult: 1, type: "sine", weight: 1 },
-    { mult: 2, type: "triangle", weight: 0.34 },
-    { mult: 3, type: "sine", weight: 0.14 },
-  ];
+  // Authentic Apple Glass/Marimba acoustic partials:
+  // - 1.0x sine core + 2.0x warm octave + 3.98x marimba bar overtone (fast attack sparkle)
+  const partials: { mult: number; type: OscillatorType; weight: number; maxDur?: number }[] = marimbaMode
+    ? [
+        { mult: 1, type: "sine", weight: 1 },
+        { mult: 2, type: "sine", weight: 0.28, maxDur: Math.min(duration, 0.22) },
+        { mult: 3.98, type: "sine", weight: 0.16, maxDur: 0.075 },
+        { mult: 4, type: "triangle", weight: 0.06, maxDur: 0.05 },
+      ]
+    : [
+        { mult: 1, type: "sine", weight: 1 },
+        { mult: 2, type: "sine", weight: 0.36, maxDur: Math.min(duration, 0.28) },
+        { mult: 3.01, type: "triangle", weight: 0.15, maxDur: 0.12 },
+        { mult: 4.02, type: "sine", weight: 0.07, maxDur: 0.07 },
+      ];
 
   for (const part of partials) {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
+    const noteDur = part.maxDur ? Math.min(duration, part.maxDur) : duration;
     osc.type = part.type;
     osc.frequency.setValueAtTime(freq * part.mult, startAt);
 
     const pGain = Math.max(0.001, peak * part.weight);
     gain.gain.setValueAtTime(0.0001, startAt);
-    gain.gain.linearRampToValueAtTime(pGain, startAt + 0.012);
-    gain.gain.exponentialRampToValueAtTime(0.0001, startAt + duration);
+    gain.gain.linearRampToValueAtTime(pGain, startAt + 0.005); // 5ms crisp mallet pluck
+    gain.gain.exponentialRampToValueAtTime(0.0001, startAt + noteDur);
 
     osc.connect(gain);
     gain.connect(bus);
     osc.start(startAt);
-    osc.stop(startAt + duration + 0.025);
+    osc.stop(startAt + noteDur + 0.03);
   }
 }
 
@@ -98,7 +110,7 @@ export function unlockNotificationAudio(): void {
   } catch {}
 }
 
-/** Play a loud, crisp, layered luxury chime for incoming messages, tasks, and alerts. */
+/** Play authentic iPhone Tri-tone (messages) or iOS Note/Chord chime (tasks & @mentions). */
 export async function playNotificationSound(kind: "message" | "task" | "mention" = "message"): Promise<void> {
   if (isSoundMuted()) return;
   try {
@@ -112,21 +124,26 @@ export async function playNotificationSound(kind: "message" | "task" | "mention"
     const bus = getAudioBus(ctx);
     const now = ctx.currentTime;
 
+    // iPhone Signature Tri-tone: B5 -> E6 -> F#6 (bright glassy chime)
+    // iPhone Task / Mention Chime: G5 -> B5 -> D6 -> G6 (crisp iOS ascending alert)
     const notes =
       kind === "task" || kind === "mention"
         ? [
-            { freq: 698.46, offset: 0, dur: 0.24, peak: 0.72 }, // F5
-            { freq: 880.0, offset: 0.095, dur: 0.28, peak: 0.76 }, // A5
-            { freq: 1046.5, offset: 0.19, dur: 0.42, peak: 0.8 }, // C6
+            { freq: 783.99, offset: 0.0, dur: 0.24, peak: 0.78 }, // G5
+            { freq: 987.77, offset: 0.085, dur: 0.26, peak: 0.8 }, // B5
+            { freq: 1174.66, offset: 0.17, dur: 0.28, peak: 0.84 }, // D6
+            { freq: 1567.98, offset: 0.255, dur: 0.48, peak: 0.86 }, // G6
           ]
         : [
-            { freq: 659.25, offset: 0, dur: 0.22, peak: 0.72 }, // E5
-            { freq: 830.61, offset: 0.085, dur: 0.26, peak: 0.76 }, // G#5
-            { freq: 987.77, offset: 0.17, dur: 0.4, peak: 0.78 }, // B5
+            { freq: 987.77, offset: 0.0, dur: 0.22, peak: 0.8 }, // B5
+            { freq: 1318.51, offset: 0.115, dur: 0.24, peak: 0.84 }, // E6
+            { freq: 1479.98, offset: 0.23, dur: 0.52, peak: 0.88 }, // F#6
           ];
 
     for (const note of notes) {
-      scheduleHarmonicBell(ctx, bus, note.freq, now + note.offset, note.dur, note.peak);
+      scheduleHarmonicBell(ctx, bus, note.freq, now + note.offset, note.dur, note.peak, true);
+      // Soft ambient shimmer echo (iOS spatial chime tail)
+      scheduleHarmonicBell(ctx, bus, note.freq, now + note.offset + 0.075, note.dur * 0.7, note.peak * 0.2, false);
     }
   } catch {}
 }
@@ -145,18 +162,31 @@ async function playRingBurst() {
 
     const bus = getAudioBus(ctx);
     const now = ctx.currentTime;
-    // Rich, loud modern polyphonic marimba ringtone burst
+    // Iconic iPhone Opening / Classic Marimba polyphonic ringtone pattern
     const rings = [
-      { freq: 523.25, offset: 0.0, dur: 0.22, peak: 0.82 }, // C5
-      { freq: 659.25, offset: 0.1, dur: 0.24, peak: 0.84 }, // E5
-      { freq: 783.99, offset: 0.2, dur: 0.26, peak: 0.86 }, // G5
-      { freq: 1046.5, offset: 0.3, dur: 0.38, peak: 0.88 }, // C6
-      { freq: 659.25, offset: 0.72, dur: 0.22, peak: 0.82 }, // E5
-      { freq: 783.99, offset: 0.82, dur: 0.24, peak: 0.84 }, // G5
-      { freq: 1046.5, offset: 0.92, dur: 0.42, peak: 0.88 }, // C6
+      // Phrase 1 (bright rising G-major marimba hook)
+      { freq: 587.33, offset: 0.0, dur: 0.18, peak: 0.82 }, // D5
+      { freq: 783.99, offset: 0.13, dur: 0.18, peak: 0.86 }, // G5
+      { freq: 987.77, offset: 0.26, dur: 0.2, peak: 0.88 }, // B5
+      { freq: 783.99, offset: 0.39, dur: 0.18, peak: 0.82 }, // G5
+      { freq: 1174.66, offset: 0.52, dur: 0.26, peak: 0.9 }, // D6
+      { freq: 987.77, offset: 0.69, dur: 0.18, peak: 0.86 }, // B5
+      { freq: 783.99, offset: 0.82, dur: 0.18, peak: 0.84 }, // G5
+      { freq: 880.0, offset: 0.95, dur: 0.2, peak: 0.84 }, // A5
+      { freq: 987.77, offset: 1.08, dur: 0.3, peak: 0.88 }, // B5
+      // Phrase 2 (classic iPhone marimba turnaround)
+      { freq: 659.25, offset: 1.38, dur: 0.18, peak: 0.82 }, // E5
+      { freq: 880.0, offset: 1.51, dur: 0.18, peak: 0.86 }, // A5
+      { freq: 1046.5, offset: 1.64, dur: 0.2, peak: 0.88 }, // C6
+      { freq: 987.77, offset: 1.77, dur: 0.18, peak: 0.86 }, // B5
+      { freq: 783.99, offset: 1.9, dur: 0.18, peak: 0.84 }, // G5
+      { freq: 659.25, offset: 2.03, dur: 0.18, peak: 0.8 }, // E5
+      { freq: 587.33, offset: 2.16, dur: 0.2, peak: 0.82 }, // D5
+      { freq: 783.99, offset: 2.31, dur: 0.42, peak: 0.9 }, // G5
     ];
     for (const r of rings) {
-      scheduleHarmonicBell(ctx, bus, r.freq, now + r.offset, r.dur, r.peak);
+      scheduleHarmonicBell(ctx, bus, r.freq, now + r.offset, r.dur, r.peak, true);
+      scheduleHarmonicBell(ctx, bus, r.freq, now + r.offset + 0.085, r.dur * 0.65, r.peak * 0.18, false);
     }
   } catch {}
 }
@@ -167,7 +197,7 @@ export function startCallRingtone(): void {
   void playRingBurst();
   callRingInterval = window.setInterval(() => {
     void playRingBurst();
-  }, 2100);
+  }, 3050);
 }
 
 export function stopCallRingtone(): void {
@@ -192,17 +222,16 @@ async function playTaskAlarmBurst() {
 
     const bus = getAudioBus(ctx);
     const now = ctx.currentTime;
-    // Urgent yet crisp alarm clock chime pattern (double-ring cadence)
+    // iPhone "Radar / Beacon" style bright ascending alarm chime cadence
     const tones = [
-      { freq: 880.0, offset: 0.0, dur: 0.16, peak: 0.88 }, // A5
-      { freq: 1174.66, offset: 0.12, dur: 0.16, peak: 0.9 }, // D6
-      { freq: 1318.51, offset: 0.24, dur: 0.22, peak: 0.92 }, // E6
-      { freq: 880.0, offset: 0.52, dur: 0.16, peak: 0.88 }, // A5
-      { freq: 1174.66, offset: 0.64, dur: 0.16, peak: 0.9 }, // D6
-      { freq: 1318.51, offset: 0.76, dur: 0.28, peak: 0.92 }, // E6
+      { freq: 1108.73, offset: 0.0, dur: 0.14, peak: 0.88 }, // C#6
+      { freq: 1479.98, offset: 0.11, dur: 0.18, peak: 0.92 }, // F#6
+      { freq: 1108.73, offset: 0.34, dur: 0.14, peak: 0.88 }, // C#6
+      { freq: 1479.98, offset: 0.45, dur: 0.22, peak: 0.92 }, // F#6
+      { freq: 1661.22, offset: 0.64, dur: 0.3, peak: 0.94 }, // G#6
     ];
     for (const t of tones) {
-      scheduleHarmonicBell(ctx, bus, t.freq, now + t.offset, t.dur, t.peak);
+      scheduleHarmonicBell(ctx, bus, t.freq, now + t.offset, t.dur, t.peak, true);
     }
   } catch {}
 }
@@ -213,7 +242,7 @@ export function startTaskAlarmRingtone(): void {
   void playTaskAlarmBurst();
   taskAlarmInterval = window.setInterval(() => {
     void playTaskAlarmBurst();
-  }, 1750);
+  }, 1650);
 }
 
 export function stopTaskAlarmRingtone(): void {
