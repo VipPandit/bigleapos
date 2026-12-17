@@ -131,7 +131,7 @@ export function ReelVideoStudio({ post, project, isBusy, onRunAction, onError }:
             </div>
             <div className="text-sm font-bold line-clamp-3">{post.topic}</div>
             <div className="text-[11px] opacity-80 mt-2">
-              Yeh Reel slot hai — right side se <strong>Create Reel Video</strong> click karein ya apna MP4 upload karein.
+              This is a Reel slot — click <strong>Create Reel Video</strong> on the right or upload your own MP4.
             </div>
           </div>
         )}
@@ -209,7 +209,7 @@ export function ReelVideoStudio({ post, project, isBusy, onRunAction, onError }:
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <div>
             <label className="block text-[11px] font-bold text-slate-700 mb-1">
-              Video Style / Look (Kis tarah ki Reel banani hai)
+              Video Style / Look (Desired Reel Theme)
             </label>
             <input
               value={videoStyle}
@@ -230,7 +230,7 @@ export function ReelVideoStudio({ post, project, isBusy, onRunAction, onError }:
             />
           </div>
           <div>
-            <label className="block text-[11px] font-bold text-emerald-700 mb-1">Do's (Video me zaroor dikhe)</label>
+            <label className="block text-[11px] font-bold text-emerald-700 mb-1">Do's (Must appear in the video)</label>
             <input
               value={imageDos}
               onChange={(e) => setImageDos(e.target.value)}
@@ -294,7 +294,7 @@ export function ReelVideoStudio({ post, project, isBusy, onRunAction, onError }:
           </Button>
           {!hasVideoFile && (
             <span className="text-[11px] text-slate-500 inline-flex items-center gap-1">
-              <Sparkles className="h-3 w-3 text-violet-600" /> AI script + 9:16 video generate karega (static image nahi)
+              <Sparkles className="h-3 w-3 text-violet-600" /> AI will generate a script + 9:16 vertical video (not a static image)
             </span>
           )}
         </div>

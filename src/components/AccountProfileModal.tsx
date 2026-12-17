@@ -48,7 +48,7 @@ export function AccountProfileModal({
   async function handleSaveProfile(e: React.FormEvent) {
     e.preventDefault();
     if (!name.trim() || name.trim().length < 2) {
-      setNotice({ type: "err", text: "Username / Display Name kam se kam 2 characters ka hona chahiye." });
+      setNotice({ type: "err", text: "Username / Display Name must be at least 2 characters." });
       return;
     }
     setSavingProfile(true);
@@ -63,9 +63,9 @@ export function AccountProfileModal({
         onUpdated?.(res.user);
         window.dispatchEvent(new CustomEvent("bigleap:user-updated", { detail: res.user }));
       }
-      setNotice({ type: "ok", text: "Username aur profile successfully update ho gaya!" });
+      setNotice({ type: "ok", text: "Username and profile updated successfully!" });
     } catch (err: any) {
-      setNotice({ type: "err", text: err?.message || "Profile update nahi ho saka." });
+      setNotice({ type: "err", text: err?.message || "Could not update profile." });
     } finally {
       setSavingProfile(false);
     }
@@ -74,15 +74,15 @@ export function AccountProfileModal({
   async function handleSavePassword(e: React.FormEvent) {
     e.preventDefault();
     if (!currentPassword) {
-      setNotice({ type: "err", text: "Apna current password enter karein." });
+      setNotice({ type: "err", text: "Please enter your current password." });
       return;
     }
     if (newPassword.trim().length < 4) {
-      setNotice({ type: "err", text: "Naya password kam se kam 4 characters ka hona chahiye." });
+      setNotice({ type: "err", text: "New password must be at least 4 characters long." });
       return;
     }
     if (newPassword !== confirmPassword) {
-      setNotice({ type: "err", text: "New Password aur Confirm Password match nahi kar rahe." });
+      setNotice({ type: "err", text: "New Password and Confirm Password do not match." });
       return;
     }
     setSavingPassword(true);
@@ -95,9 +95,9 @@ export function AccountProfileModal({
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
-      setNotice({ type: "ok", text: "Password change ho gaya! Agli login mein naya password use karein." });
+      setNotice({ type: "ok", text: "Password updated! Use your new password on your next sign-in." });
     } catch (err: any) {
-      setNotice({ type: "err", text: err?.message || "Password change nahi ho saka." });
+      setNotice({ type: "err", text: err?.message || "Could not change password." });
     } finally {
       setSavingPassword(false);
     }

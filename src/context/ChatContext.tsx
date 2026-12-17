@@ -350,7 +350,7 @@ export function ChatProvider({
       actorName: user?.name || "Big Leap Alert",
       projectName: "Team Alert Test",
       title: "Big Leap Test Notification",
-      message: "Notification sound aur WhatsApp-style alert popup bilkul sahi kaam kar raha hai!",
+      message: "Notification sound and WhatsApp-style alert popup are working properly!",
       channelId: activeChannelRef.current || "ch-general",
       createdAt: new Date().toISOString(),
     };
@@ -551,13 +551,13 @@ export function ChatProvider({
     if (!user?.id) return;
     unlockNotificationAudio();
     if (activeCallRef.current) {
-      showTransientCallNotice("Pehle current call end karein.");
+      showTransientCallNotice("Please end the current call first.");
       return;
     }
 
     const targets = targetUserIds.map(String).filter((id) => id && id !== String(user.id));
     if (targets.length === 0 && !channelId) {
-      showTransientCallNotice("Call ke liye koi recipient available nahi hai.");
+      showTransientCallNotice("No recipients available for this call.");
       return;
     }
 
@@ -566,7 +566,7 @@ export function ChatProvider({
       try {
         screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
       } catch {
-        showTransientCallNotice("Screen sharing permission cancel hui.");
+        showTransientCallNotice("Screen sharing permission was cancelled.");
         return;
       }
     }
@@ -615,7 +615,7 @@ export function ChatProvider({
       });
     } catch (err: any) {
       cleanupCallResources();
-      showTransientCallNotice(err?.message || "Call start nahi ho saki.");
+      showTransientCallNotice(err?.message || "Could not start the call.");
     }
   }
 
@@ -726,7 +726,7 @@ export function ChatProvider({
       const cam = await acquireMedia(false, true);
       const newTrack = cam.getVideoTracks()[0];
       if (!newTrack) {
-        showTransientCallNotice("Camera access nahi mila.");
+        showTransientCallNotice("Camera access denied.");
         return;
       }
       stream.addTrack(newTrack);
@@ -830,7 +830,7 @@ export function ChatProvider({
           .catch(() => {});
       }
     } catch {
-      showTransientCallNotice("Screen share cancel ya block ho gaya.");
+      showTransientCallNotice("Screen sharing was cancelled or blocked.");
     }
   }
 
@@ -875,8 +875,8 @@ export function ChatProvider({
         cleanupCallResources();
         showTransientCallNotice(
           sig.payload?.reason === "busy"
-            ? `${sig.fromUserName} abhi kisi aur call par busy hain.`
-            : `${sig.fromUserName} ne call decline kar di.`
+            ? `${sig.fromUserName} is currently busy on another call.`
+            : `${sig.fromUserName} declined the call.`
         );
       }
       return;

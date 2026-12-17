@@ -437,7 +437,7 @@ export function Clients({
     e.preventDefault();
     setProjectLogoError(null);
     if (!editingClient && pendingCreateLogos.length === 0) {
-      setProjectLogoError("Bina Brand Logo upload kiye naya project create nahi ho sakta — Drag & Drop se kam se kam 1 logo add karein (max 5).");
+      setProjectLogoError("A brand logo is required to create a new project — please add at least 1 logo via Drag & Drop (max 5).");
       return;
     }
     let createdClientId = "";
@@ -1353,7 +1353,7 @@ export function Clients({
           <Card>
             <CardHeader
               title={`Step 2: Content Calendar Plan — Customize Before Generating Posts (${projectPosts.length} Slots)`}
-              subtitle="Pehle calendar ki dates, platform, format, topic aur Title/Caption/#Hashtag word limits customize karein, phir Approve karke Posts (Title, Description & #Hashtags) banayein"
+              subtitle="First customize the calendar dates, platform, format, topic, and Title/Caption/#Hashtag word limits, then Approve to generate Posts (Title, Description & #Hashtags)"
               action={
                 <div className="flex flex-wrap items-center gap-2">
                   <Button size="sm" variant="secondary" icon={Plus} onClick={() => openNewPostModal()}>
@@ -1445,7 +1445,7 @@ export function Clients({
             <div className="p-5 overflow-x-auto">
               {projectPosts.length === 0 ? (
                 <div className="text-center py-8 text-xs text-slate-500">
-                  Abhi koi calendar plan nahi bana hai. Upar <strong>Plan AI Calendar</strong> ya <strong>Import Calendar Sheet</strong> par click karein.
+                  No calendar plan created yet. Click <strong>Plan AI Calendar</strong> or <strong>Import Calendar Sheet</strong> above.
                 </div>
               ) : (
                 <table className="w-full text-xs text-left border-collapse">
@@ -1627,7 +1627,7 @@ export function Clients({
           <Card>
             <CardHeader
               title={`Step 3: Posts Copy — Title, Description & #Hashtags (${projectPosts.length})`}
-              subtitle="Yahan har calendar item ka Title, Description aur #Hashtags alag-alag clearly dikhta hai. Edit ya regenerate karne ke baad Step 4 me Images banayein."
+              subtitle="View the Title, Description, and #Hashtags for each calendar item separately here. After editing or regenerating, create Images in Step 4."
               action={
                 <div className="flex flex-wrap items-center gap-2">
                   {projectPosts.length > 0 && (
@@ -1671,7 +1671,7 @@ export function Clients({
             <div className="p-5">
               {projectPosts.length === 0 ? (
                 <div className="text-center py-8 text-xs text-slate-500">
-                  Pehle Step 2 me Content Calendar plan banayein ya approve karein.
+                  First create or approve a Content Calendar plan in Step 2.
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1719,7 +1719,7 @@ export function Clients({
                                   Carousel Slides ({slideItems.length || p.carouselSlideCount || 5})
                                 </span>
                                 <label className="flex items-center gap-1.5 text-[11px] font-semibold text-sky-900">
-                                  <span>Kitne Slides?</span>
+                                  <span>How Many Slides?</span>
                                   <select
                                     value={p.carouselSlideCount || 5}
                                     onChange={(e) => {
@@ -1745,7 +1745,7 @@ export function Clients({
                                 </div>
                               ) : (
                                 <div className="text-[11px] text-sky-700">
-                                  Slide count select karke <strong>Regenerate All Posts Copy</strong> ya <strong>Regen Desc/#Tags</strong> click karein — exact {p.carouselSlideCount || 5} slides banengi.
+                                  Select a slide count and click <strong>Regenerate All Posts Copy</strong> or <strong>Regen Desc/#Tags</strong> — exactly {p.carouselSlideCount || 5} slides will be created.
                                 </div>
                               )}
                             </div>
@@ -1846,7 +1846,7 @@ export function Clients({
           <Card>
             <CardHeader
               title={`Step 4: Media Studio — Images, Carousels & Reel Videos (${projectPosts.filter((p) => Boolean(p.mediaUrl) || (p.carouselSlideItems || []).some((s: any) => Boolean(s.mediaUrl))).length}/${projectPosts.length} Ready)`}
-              subtitle={`Reel slots ke liye Video Studio khulta hai, Carousel slots me aap Slides count choose karke sabhi slides ke images banate hain, aur regular posts ke liye Do's/Don'ts + Same-Image Edit milta hai.`}
+              subtitle={`Opens Video Studio for Reel slots, lets you choose slide count & generate images for all slides in Carousel slots, and provides Do's/Don'ts + Same-Image Edit for regular posts.`}
               action={
                 <div className="flex flex-wrap items-center gap-2">
                   {projectPosts.some((p) => getPostKind(p) !== "reel" && !p.mediaUrl) && (
@@ -1909,8 +1909,8 @@ export function Clients({
                     {(activeProject.logos || []).length > 0
                       ? `✓ ${activeProject.logos.length} Brand Logo Variant(s) Ready (${activeProject.logos.map((l: any) => l.label || variantLabel(l.variant)).join(", ")})`
                       : activeProject.logoUrl
-                        ? "✓ Uploaded Brand Logo automatically PNG images me embed hoga"
-                        : "⚠ Step 1 me kam se kam 1 Logo upload karein taaki PNG images me logo automatically lag sake"}
+                        ? "✓ Uploaded Brand Logo will be automatically embedded into PNG images"
+                        : "⚠ Upload at least 1 Logo in Step 1 so it can be automatically placed in PNG images"}
                   </div>
                   <div className="text-[11px] text-slate-600 truncate max-w-2xl">
                     Guidelines: {activeProject.guidelines || "Add brand guidelines in Step 1 for stricter style alignment."}
@@ -1926,7 +1926,7 @@ export function Clients({
             <div className="p-5 space-y-4">
               {projectPosts.length === 0 ? (
                 <div className="text-center py-8 text-xs text-slate-500">
-                  Pehle Step 2 (Calendar) & Step 3 (Posts) complete karein.
+                  First complete Step 2 (Calendar) & Step 3 (Posts).
                 </div>
               ) : (
                 projectPosts.map((p) => {
@@ -2001,7 +2001,7 @@ export function Clients({
                             <ImageIcon className="h-8 w-8 opacity-75 mb-2" />
                             <div className="text-xs font-bold uppercase opacity-75">{p.platform} Creative</div>
                             <div className="text-sm font-bold mt-1 line-clamp-3">{p.topic}</div>
-                            <div className="text-[11px] opacity-80 mt-2">Right side par Style, Do's/Don'ts set karke Generate karein</div>
+                            <div className="text-[11px] opacity-80 mt-2">Set Style, Do's/Don'ts on the right and click Generate</div>
                           </div>
                         )}
                         {p.mediaUrl && (
@@ -2050,13 +2050,13 @@ export function Clients({
                           <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3 space-y-2">
                             <div className="font-bold text-indigo-900 flex items-center gap-1.5">
                               <Pencil className="h-3.5 w-3.5 text-indigo-600" />
-                              Edit This Same Image (Prompt dalke isi image me change karein)
+                              Edit This Same Image (Enter a prompt to modify this existing image)
                             </div>
                             <textarea
                               rows={2}
                               value={gState.editPrompt}
                               onChange={(e) => updateG({ editPrompt: e.target.value })}
-                              placeholder="e.g. Background ko deep navy blue kar do, text bold orange me dikhao, right side soft spotlight add karo..."
+                              placeholder="e.g. Change background to deep navy blue, make text bold orange, add a soft spotlight on the right..."
                               className="w-full px-3 py-2 border border-indigo-200 bg-white rounded-lg text-xs"
                             />
                             <div className="flex flex-wrap items-center gap-2">
@@ -2081,7 +2081,7 @@ export function Clients({
                                 {isBusy ? "Editing Image..." : "Apply Edit on Same Image"}
                               </Button>
                               <span className="text-[11px] text-indigo-700">
-                                Existing design same rahega, sirf aapka prompt change apply hoga.
+                                Existing design stays the same; only your requested prompt changes will be applied.
                               </span>
                             </div>
                           </div>
@@ -2091,7 +2091,7 @@ export function Clients({
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                           <div>
                             <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                              Kis Tarah Ki Image Banani Hai? (Style)
+                              What Kind of Image to Create? (Style)
                             </label>
                             <input
                               value={gState.imageStyle}
@@ -2109,7 +2109,7 @@ export function Clients({
                               onChange={(e) => updateG({ logoVariant: e.target.value })}
                               className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs bg-white"
                             >
-                              <option value="auto">Auto (Post ke hisab se best logo set kare)</option>
+                              <option value="auto">Auto (Best matching logo for each post)</option>
                               {logosList.map((l: any) => (
                                 <option key={l.id} value={l.variant}>
                                   {l.label || variantLabel(l.variant)} ({l.fileName})
@@ -2119,7 +2119,7 @@ export function Clients({
                           </div>
                           <div>
                             <label className="block text-[11px] font-bold text-emerald-700 mb-1">
-                              Do's (Kaise Banaye / Kya Include Karein)
+                              Do's (How to Design / What to Include)
                             </label>
                             <input
                               value={gState.imageDos}
@@ -2130,7 +2130,7 @@ export function Clients({
                           </div>
                           <div>
                             <label className="block text-[11px] font-bold text-rose-700 mb-1">
-                              Don'ts (Kaise NAHI Banaye / Avoid)
+                              Don'ts (What to Avoid)
                             </label>
                             <input
                               value={gState.imageDonts}
@@ -2160,7 +2160,7 @@ export function Clients({
 
                         <div>
                           <label className="block text-[11px] font-bold text-violet-700 mb-1">
-                            Extra Custom Prompt (Alag se koi object, background ya styling instruction add karein)
+                            Extra Custom Prompt (Add specific objects, background, or styling instructions)
                           </label>
                           <textarea
                             rows={2}
@@ -2223,7 +2223,7 @@ export function Clients({
                       Before Creating Images: Style, Do's & Don'ts
                     </h3>
                     <p className="text-xs text-slate-500">
-                      Batayein kis tarah ki image banani hai, kya include karein (Do's) aur kya avoid karein (Don'ts).
+                      Specify the visual style, what to include (Do's), and what to avoid (Don'ts).
                     </p>
                   </div>
                   <button type="button" onClick={() => setBatchImageModalOpen(false)}>
@@ -2233,7 +2233,7 @@ export function Clients({
                 <div className="space-y-3 text-xs">
                   <div>
                     <label className="block font-semibold text-slate-700 mb-1">
-                      Kis Tarah Ki Image Banani Hai? (Visual Style / Format)
+                      What Kind of Image to Create? (Visual Style / Format)
                     </label>
                     <div className="flex flex-wrap gap-1.5 mb-1.5">
                       {["Product Showcase", "Minimal Typography", "Realistic Lifestyle", "Modern 3D Graphic", "Offer Banner"].map((chip) => (
@@ -2260,7 +2260,7 @@ export function Clients({
                   </div>
                   <div>
                     <label className="block font-semibold text-emerald-700 mb-1">
-                      Do's — Kaise Banaye (Kya zaroor dikhe)
+                      Do's — How to Design (Must Include)
                     </label>
                     <textarea
                       rows={2}
@@ -2272,7 +2272,7 @@ export function Clients({
                   </div>
                   <div>
                     <label className="block font-semibold text-rose-700 mb-1">
-                      Don'ts — Kaise NAHI Banaye (Strictly avoid)
+                      Don'ts — What to Avoid (Strictly Exclude)
                     </label>
                     <textarea
                       rows={2}
@@ -2292,7 +2292,7 @@ export function Clients({
                         onChange={(e) => setBatchImageGuidance({ ...batchImageGuidance, logoVariant: e.target.value })}
                         className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
                       >
-                        <option value="auto">Auto — Har post ke backdrop ke hisab se best logo set kare</option>
+                        <option value="auto">Auto — Best matching logo for each post's backdrop</option>
                         {activeProject.logos.map((l: any) => (
                           <option key={l.id} value={l.variant}>
                             {l.label || variantLabel(l.variant)} ({l.fileName})
@@ -2324,7 +2324,7 @@ export function Clients({
                           .filter((p) => getPostKind(p) !== "reel" && !p.mediaUrl)
                           .map((p) => p.id);
                         if (targetIds.length === 0) {
-                          showNotice("Saari Static / Carousel images pehle se ready hain (Reel posts ke liye Create Video Studio use karein).");
+                          showNotice("All Static / Carousel images are already ready (use Create Video Studio for Reel posts).");
                           return;
                         }
                         const res: any = await api.approveCalendarAndGenerate({
@@ -2645,7 +2645,7 @@ export function Clients({
               </div>
               <div className="p-4 border-t border-slate-100 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="text-slate-600 font-medium">
-                  Step 1 ready? Upload Logo, Colors & Files ho gaye hon to Step 2 me Content Calendar banayein!
+                  Step 1 ready? Once Logo, Colors & Files are uploaded, create your Content Calendar in Step 2!
                 </span>
                 <Button size="sm" icon={ArrowRight} onClick={() => setStage("calendar")}>
                   Next: Step 2 — Content Calendar →
@@ -3387,14 +3387,14 @@ export function Clients({
               <div>
                 <h3 className="text-base font-bold text-slate-900">Step 2: Plan Content Calendar</h3>
                 <p className="text-xs text-slate-500">
-                  Pehle calendar dates aur post ideas banayein — aap unhe edit karne ke baad Posts aur Images banwa sakte hain.
+                  First generate calendar dates and post ideas — you can edit them before generating Posts and Images.
                 </p>
               </div>
               <button onClick={() => setAiModalOpen(false)}><X className="h-4 w-4 text-slate-400" /></button>
             </div>
             <form onSubmit={handleRunPipeline} className="space-y-3 text-sm">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Campaign / Topic Kya Hai?</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">What Is the Campaign / Topic?</label>
                 <input
                   required
                   value={aiForm.topic}
@@ -3405,7 +3405,7 @@ export function Clients({
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Kitni Posts Chahiye?</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">How Many Posts?</label>
                   <input
                     type="number"
                     min={1}
@@ -3523,7 +3523,7 @@ export function Clients({
                       checked={aiForm.planOnly}
                       onChange={(e) => setAiForm({ ...aiForm, planOnly: e.target.checked, generateImages: e.target.checked ? false : aiForm.generateImages })}
                     />
-                    Step 2 First: Sirf Calendar Plan banayein (recommended)
+                    Step 2 First: Generate Calendar Plan only (recommended)
                   </label>
                   <label className="flex items-center gap-2">
                     <input
@@ -3531,7 +3531,7 @@ export function Clients({
                       checked={aiForm.generateImages}
                       onChange={(e) => setAiForm({ ...aiForm, generateImages: e.target.checked, planOnly: e.target.checked ? false : aiForm.planOnly })}
                     />
-                    Images bhi turant banayein
+                    Generate images right away too
                   </label>
                   <label className="flex items-center gap-2">
                     <input
@@ -3539,7 +3539,7 @@ export function Clients({
                       checked={aiForm.sendApprovalEmail}
                       onChange={(e) => setAiForm({ ...aiForm, sendApprovalEmail: e.target.checked })}
                     />
-                    Approver ko Email bhejein
+                    Send Email to Approver
                   </label>
                   <label className="flex items-center gap-2">
                     <input
@@ -3547,7 +3547,7 @@ export function Clients({
                       checked={aiForm.autoGrokApprove}
                       onChange={(e) => setAiForm({ ...aiForm, autoGrokApprove: e.target.checked })}
                     />
-                    AI se Auto-Approve & Schedule karein
+                    Auto-Approve & Schedule via AI
                   </label>
                 </div>
               )}

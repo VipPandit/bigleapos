@@ -84,7 +84,7 @@ export function ImportFromAiModal({
       setTimeout(() => setCopied(false), 2500);
     } else {
       setShowPrompt(true);
-      setErr("Automatic clipboard HTTP network par block ho sakta hai — niche 'Prompt Preview' se select karke Ctrl+C karein.");
+      setErr("Automatic clipboard copy may be blocked on HTTP — select from 'Prompt Preview' below and press Ctrl+C.");
     }
   }
 
@@ -100,11 +100,11 @@ export function ImportFromAiModal({
 
   async function handleExtract(applyNow: boolean) {
     if (applyNow && !clientId && pendingLogos.length === 0) {
-      setErr("Bina logo upload kiye AI se bhi naya project create nahi hoga — niche Drag & Drop se kam se kam 1 Brand Logo upload karein (Max 5).");
+      setErr("Cannot create a new project from AI without a brand logo — please upload at least 1 Brand Logo via Drag & Drop below (Max 5).");
       return;
     }
     if (rawText.trim().length < 15) {
-      setErr("Pehle apni ChatGPT / Claude / Gemini summary ya sample posts yahan paste karein.");
+      setErr("Please paste your ChatGPT / Claude / Gemini project summary or sample posts first.");
       return;
     }
     setBusy(true);
@@ -150,8 +150,8 @@ export function ImportFromAiModal({
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
               {clientId
-                ? `ChatGPT, Claude, ya Gemini ke project summary ko "${clientName}" ke Brand Colors, Summary, Guidelines & Post Style me save karein.`
-                : "ChatGPT, Claude, ya Gemini project ke response ko paste karke naya project, colors & post style turant set karein."}
+                ? `Save the ChatGPT, Claude, or Gemini project summary into "${clientName}" Brand Colors, Summary, Guidelines & Post Style.`
+                : "Paste a ChatGPT, Claude, or Gemini project response to instantly set up your new project, colors & post style."}
             </p>
           </div>
           <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-slate-700">
@@ -163,7 +163,7 @@ export function ImportFromAiModal({
         <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-2.5 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="font-semibold text-slate-700 mr-1">Kis AI se la rahe hain?</span>
+              <span className="font-semibold text-slate-700 mr-1">Which AI are you importing from?</span>
               {AI_SOURCES.map((src) => (
                 <button
                   key={src}
@@ -199,7 +199,7 @@ export function ImportFromAiModal({
             </div>
           </div>
           <div className="text-[11px] text-slate-500">
-            1. Ye prompt copy karke apne <strong>{sourceAi}</strong> Project me bhejein → 2. Jo summary/sample posts mile, niche paste karein.
+            1. Copy this prompt and send it in your <strong>{sourceAi}</strong> project → 2. Paste the returned summary/sample posts below.
           </div>
           {showPrompt && (
             <textarea

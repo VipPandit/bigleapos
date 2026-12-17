@@ -328,7 +328,7 @@ export function Publishing({ user }: { user?: any }) {
       <Card>
         <CardHeader
           title="Project-Wise Channel Posts (Facebook • Instagram • LinkedIn)"
-          subtitle="Alag-alag platform posts project wise — review approve karte hi schedule & auto-publish ho jayenge"
+          subtitle="Platform posts organized by project — once approved in Review, they schedule & auto-publish automatically"
           action={
             <select
               value={selectedProject}

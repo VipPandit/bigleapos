@@ -322,7 +322,7 @@ export function ProjectManagement({
   function startWorkTimer(clientId?: string, taskId = "", note = "") {
     const cid = clientId || (selectedProjectId !== "all" ? selectedProjectId : projects[0]?.id || "");
     if (!cid) {
-      showToast("Pehle ek Project select karein timer start karne ke liye.", "err");
+      showToast("Please select a project first to start the timer.", "err");
       return;
     }
     const next = { clientId: cid, taskId, note, startedAt: Date.now() };
@@ -421,7 +421,7 @@ export function ProjectManagement({
   async function handleSaveTask(e: React.FormEvent) {
     e.preventDefault();
     if (!taskForm.title.trim()) {
-      showToast("Task title required hai", "err");
+      showToast("Task title is required", "err");
       return;
     }
     setSaving(true);
@@ -548,7 +548,7 @@ export function ProjectManagement({
         showToast(`Updated project "${projectForm.name}"`);
       } else {
         const res = await api.createPmProject(projectForm);
-        showToast(`Created synced project "${res.project?.name || projectForm.name}" (main app & PM dono me available hai!)`);
+        showToast(`Created synced project "${res.project?.name || projectForm.name}" (available in both Main App & PM!)`);
       }
       setProjectModalOpen(false);
       await loadPmData();
@@ -808,7 +808,7 @@ export function ProjectManagement({
                           onClick={() =>
                             triggerChromeOsNotification({
                               title: "Big Leap Task & Chat Alert Test",
-                              body: "Chrome desktop notification active hai!",
+                              body: "Chrome desktop notifications are active!",
                               tag: `pm-test-${Date.now()}`,
                             })
                           }
@@ -918,7 +918,7 @@ export function ProjectManagement({
               <div className="flex items-center gap-2">
                 <Bell className="h-4 w-4 text-amber-600 shrink-0" />
                 <span>
-                  <strong>Chrome Notifications Enable Karein:</strong> Task assign hone aur project channel chat aane par seedha Chrome desktop popup paayein.
+                  <strong>Enable Chrome Notifications:</strong> Receive instant Chrome desktop popups when a task is assigned or a project channel message arrives.
                 </span>
               </div>
               <Button
@@ -940,7 +940,7 @@ export function ProjectManagement({
               <div className="flex items-center gap-2">
                 <AlertCircle className="h-4 w-4 text-amber-600 shrink-0" />
                 <span>
-                  Chrome desktop notifications LAN HTTP IP par block hoti hain — Chrome popups ke liye <strong>localhost</strong> par open karein (in-app alerts yahan bhi active hain).
+                  Chrome desktop notifications are blocked on LAN HTTP IPs — open on <strong>localhost</strong> for Chrome popups (in-app alerts remain active here).
                 </span>
               </div>
               <a
@@ -955,7 +955,7 @@ export function ProjectManagement({
           {chromeStatus.state === "denied" && (
             <div className="p-3 rounded-xl border border-red-200 bg-red-50 text-red-900 text-xs flex items-center justify-between gap-2">
               <span>
-                <strong>Chrome Notifications Blocked:</strong> Chrome address bar ke left lock/tune icon par click karke Notifications ko <strong>Allow</strong> karein aur page refresh karein.
+                <strong>Chrome Notifications Blocked:</strong> Click the lock/tune icon to the left of the Chrome address bar, set Notifications to <strong>Allow</strong>, and refresh the page.
               </span>
             </div>
           )}
@@ -1004,7 +1004,7 @@ export function ProjectManagement({
                           Overall Portfolio & Project Health
                         </div>
                         <h2 className="text-xl font-extrabold mt-0.5">
-                          {ovDonePct}% Kaam Complete • {ovRemPct}% Baaki Hai
+                          {ovDonePct}% Work Done • {ovRemPct}% Remaining
                         </h2>
                         <p className="text-xs text-slate-300 mt-0.5">
                           {filteredProjects.length} Projects • {ovDoneTasks} Completed • {ovInProgress} In Progress •{" "}
@@ -1080,14 +1080,14 @@ export function ProjectManagement({
                       <div className="text-[11px] text-emerald-600 mt-0.5">Live from Main App + PM</div>
                     </Card>
                     <Card className="p-4">
-                      <div className="text-[11px] font-bold uppercase text-slate-400">Baaki Kaam (Open)</div>
+                      <div className="text-[11px] font-bold uppercase text-slate-400">Remaining Work (Open)</div>
                       <div className="text-2xl font-bold text-amber-600 mt-1">{ovRemaining}</div>
                       <div className="text-[11px] text-slate-500 mt-0.5">
                         {ovInProgress} In Progress • {ovReview} Review
                       </div>
                     </Card>
                     <Card className="p-4">
-                      <div className="text-[11px] font-bold uppercase text-slate-400">Hua Kaam (Done)</div>
+                      <div className="text-[11px] font-bold uppercase text-slate-400">Completed Work (Done)</div>
                       <div className="text-2xl font-bold text-emerald-600 mt-1">{ovDoneTasks}</div>
                       <div className="text-[11px] text-slate-500 mt-0.5">
                         {ovDonePct}% of {ovTotalTasks} tasks
@@ -1107,15 +1107,15 @@ export function ProjectManagement({
                     </Card>
                   </div>
 
-                  {/* ADMIN / TEAM TIME & WORK TRACKER — KISNE KITNA KAAM KIYA */}
+                  {/* ADMIN / TEAM TIME & WORK TRACKER */}
                   <Card>
                     <CardHeader
                       title={
                         isAdmin
-                          ? `Team Time & Work Report — Kisne Kitna Kaam Kiya (${userWorkStats.length} Users)`
+                          ? `Team Time & Work Report — Individual Progress (${userWorkStats.length} Users)`
                           : "My Time & Work Summary"
                       }
-                      subtitle="Har user ka live active app time, logged hours, kitne tasks complete hue aur kitne baaki hain"
+                      subtitle="Live active app time, logged hours, completed tasks, and remaining tasks for each user"
                       action={
                         <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px]">
                           {(
@@ -1253,8 +1253,8 @@ export function ProjectManagement({
                     {/* Synced Projects Health */}
                     <Card className="lg:col-span-7">
                       <CardHeader
-                        title="Projects Progress Breakdown (Kitna Hua vs Kitna Reh Gaya)"
-                        subtitle="Har project ke tasks, stages, milestones, posts aur logged hours"
+                        title="Projects Progress Breakdown (Completed vs Remaining)"
+                        subtitle="Tasks, stages, milestones, posts, and logged hours for each project"
                         action={
                           isAdmin && (
                             <Button size="sm" icon={Plus} onClick={openNewProjectModal}>
@@ -1306,8 +1306,8 @@ export function ProjectManagement({
                                       </button>
                                       <div className="text-[11px] text-slate-500">
                                         {p.industry} • Lead: {p.pmLead || "Unassigned"} •{" "}
-                                        <b className="text-emerald-700">{pDone} hua</b> /{" "}
-                                        <b className="text-amber-700">{p.openTasks} baaki</b> •{" "}
+                                        <b className="text-emerald-700">{pDone} done</b> /{" "}
+                                        <b className="text-amber-700">{p.openTasks} left</b> •{" "}
                                         <b>{p.loggedHours}h</b> logged
                                         {Number(p.totalPosts) > 0
                                           ? ` • Posts: ${p.publishedPosts}/${p.totalPosts}`
@@ -1364,7 +1364,7 @@ export function ProjectManagement({
                     <Card className="lg:col-span-5">
                       <CardHeader
                         title="Urgent & Pending Priority Queue"
-                        subtitle="High-priority baaki tasks"
+                        subtitle="High-priority remaining tasks"
                         action={
                           isAdmin && (
                             <Button size="sm" variant="secondary" icon={UserPlus} onClick={() => setTab("team")}>
@@ -1376,7 +1376,7 @@ export function ProjectManagement({
                       <div className="p-4 space-y-2.5 text-xs">
                         {filteredTasks.filter((t) => t.stage !== "done" && ["urgent", "high"].includes(t.priority))
                           .length === 0 ? (
-                          <div className="text-center py-8 text-slate-400">Koi urgent pending task nahi hai!</div>
+                          <div className="text-center py-8 text-slate-400">No urgent pending tasks!</div>
                         ) : (
                           filteredTasks
                             .filter((t) => t.stage !== "done" && ["urgent", "high"].includes(t.priority))
@@ -1413,7 +1413,7 @@ export function ProjectManagement({
                     <div>
                       <h2 className="text-base font-bold text-slate-900">All Projects ({filteredProjects.length})</h2>
                       <p className="text-xs text-slate-500">
-                        Main Social App ke saare projects yahan synced hain. Naya project banane par dono jagah dikhega.
+                        All projects from the Main Social App are synced here. Creating a new project makes it appear in both places.
                       </p>
                     </div>
                     {isAdmin && (
@@ -1569,7 +1569,7 @@ export function ProjectManagement({
                           <option key={a} value={a}>{a}</option>
                         ))}
                       </select>
-                      <span className="text-slate-500">Drag cards between columns ya click karke stage change karein.</span>
+                      <span className="text-slate-500">Drag cards between columns or click to change the stage.</span>
                     </div>
                     <Button size="sm" icon={Plus} onClick={() => openCreateTask("todo")}>
                       Add Task
@@ -1787,7 +1787,7 @@ export function ProjectManagement({
                   <div className="p-5 space-y-3">
                     {filteredMilestones.length === 0 ? (
                       <div className="text-center py-8 text-xs text-slate-400">
-                        Koi milestone add nahi hai — sprint ya deliverable track karne ke liye <strong>Add Milestone</strong> click karein.
+                        No milestones added yet — click <strong>Add Milestone</strong> to track a sprint or deliverable.
                       </div>
                     ) : (
                       filteredMilestones.map((m) => {
@@ -1946,7 +1946,7 @@ export function ProjectManagement({
                   <Card className="lg:col-span-8">
                     <CardHeader
                       title={`Timesheet & User Work Hours (${totalHoursLogged}h Total)`}
-                      subtitle="Har user ke logged hours aur project-wise kaam dekhein"
+                      subtitle="View logged hours and project-wise work for each user"
                       action={
                         <select
                           value={timesheetUserFilter}
@@ -2035,7 +2035,7 @@ export function ProjectManagement({
                 <Card>
                   <CardHeader
                     title={`Users & Project Team Access (${users.length})`}
-                    subtitle="Yahan se naye users add karein aur unhe specific projects assign karein (same login dono apps me kaam karega)"
+                    subtitle="Add new users here and assign them to specific projects (same login works across both apps)"
                     action={
                       isAdmin && (
                         <Button
@@ -2432,7 +2432,7 @@ export function ProjectManagement({
 
               <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
                 <span className="text-[11px] text-emerald-700 font-medium">
-                  Assign karne par user ko instant In-App & Chrome Notification milega.
+                  Upon assignment, the user receives an instant In-App & Chrome Notification.
                 </span>
                 <div className="flex items-center gap-2">
                   <Button type="button" variant="secondary" size="sm" onClick={() => setTaskModalOpen(false)}>
@@ -2857,7 +2857,7 @@ export function ProjectManagement({
 
               {Array.isArray(inspectingUser.projectBreakdown) && inspectingUser.projectBreakdown.length > 0 && (
                 <div className="space-y-2">
-                  <div className="font-bold uppercase text-[11px] text-slate-500">Project-Wise Kaam</div>
+                  <div className="font-bold uppercase text-[11px] text-slate-500">Project-Wise Work</div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {inspectingUser.projectBreakdown.map((pb: any) => (
                       <div
@@ -2897,7 +2897,7 @@ export function ProjectManagement({
                     ))}
                   </div>
                 ) : (
-                  <div className="text-slate-400 py-2">Abhi tak koi manual/timer timesheet log nahi hai.</div>
+                  <div className="text-slate-400 py-2">No manual or timer timesheet logs recorded yet.</div>
                 )}
               </div>
             </div>

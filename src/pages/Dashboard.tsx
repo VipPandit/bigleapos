@@ -119,8 +119,8 @@ export function Dashboard({
           <h2 className="text-2xl font-bold">Welcome, {user?.name || "Team"}</h2>
           <p className="text-violet-100 mt-1 text-sm">
             {isAdmin
-              ? `Abhi ${stats.activeClients} project(s), ${stats.pendingClientApprovals} approvals pending aur ${stats.approvedScheduled} scheduled posts hain.`
-              : `Aapke ${stats.activeClients} assigned project(s) aur ${stats.approvedScheduled} scheduled posts hain.`}
+              ? `Currently ${stats.activeClients} project(s), ${stats.pendingClientApprovals} pending approvals, and ${stats.approvedScheduled} scheduled posts.`
+              : `You have ${stats.activeClients} assigned project(s) and ${stats.approvedScheduled} scheduled posts.`}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
@@ -151,7 +151,7 @@ export function Dashboard({
       {/* Super Clear 5-Step Workflow Guide */}
       <Card className="p-5">
         <div className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-3">
-          {/* Kaise Kaam Karta Hai — Simple 5-Step Flow (Har Project Ke Andar) */}
+          {/* How It Works — Simple 5-Step Flow (Inside Every Project) */}
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           {QUICK_STEPS.map((s) => {
@@ -195,7 +195,7 @@ export function Dashboard({
                   )}
                   <span>
                     {!cloudStatus.configured
-                      ? "Cloudinary Live Server Par Connected Nahi Hai — Media Abhi MongoDB Me Save Hai"
+                      ? "Cloudinary Is Not Connected on Live Server — Media Is Currently Saved in MongoDB"
                       : `MongoDB Atlas: ${formatMb(cloudStatus.mongoStats?.totalUsedBytes || 0)} / 512 MB (${
                           cloudStatus.mongoStats?.usedPct ?? 0
                         }%)`}
@@ -204,9 +204,9 @@ export function Dashboard({
                 <div className="text-xs text-amber-900">
                   {!cloudStatus.configured ? (
                     <span>
-                      Settings → Cloudinary me apna Cloud Name, API Key aur API Secret Save karein; Save karte hi purana
-                      saara media ({formatMb(cloudStatus.mongoStats?.mediaGridFsBytes || cloudStatus.gridfs?.totalBytes || 0)})
-                      bina kisi data loss ke Cloudinary par shift ho jayega.
+                      Save your Cloud Name, API Key, and API Secret in Settings → Cloudinary; as soon as you save, all existing media (
+                      {formatMb(cloudStatus.mongoStats?.mediaGridFsBytes || cloudStatus.gridfs?.totalBytes || 0)}) will be
+                      moved to Cloudinary with zero data loss.
                     </span>
                   ) : (
                     <span>

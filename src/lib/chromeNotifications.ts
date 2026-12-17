@@ -296,7 +296,7 @@ export async function requestChromeNotifPermission(): Promise<ChromeNotifState> 
   if (perm === "granted") {
     await triggerChromeOsNotification({
       title: "Big Leap Chrome Notifications Enabled",
-      body: "Ab naye tasks, project channel chats aur direct messages par instant Chrome alerts aayenge!",
+      body: "You will now receive instant Chrome alerts for new tasks, project channel chats, and direct messages!",
       tag: "bigleap-enabled",
     });
   }

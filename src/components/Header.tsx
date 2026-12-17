@@ -140,7 +140,7 @@ export function Header({
                         onClick={() =>
                           triggerChromeOsNotification({
                             title: "Big Leap Chrome Alert Test",
-                            body: "Tasks & Project Channel Chrome notifications active hain!",
+                            body: "Tasks & Project Channel Chrome notifications are active!",
                             tag: `hdr-test-${Date.now()}`,
                           })
                         }

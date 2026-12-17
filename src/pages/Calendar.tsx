@@ -799,7 +799,7 @@ export function CalendarPage() {
                 {(pipelineResult.posts || []).some((p: any) => !p.mediaUrl || !p.calendarApproved) && (
                   <div className="pt-1 flex items-center justify-between gap-2 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
                     <span className="text-amber-900 font-medium">
-                      Step 1 complete: Calendar plan ready for approval. Approve karein phir images with text & final captions banayein:
+                      Step 1 complete: Calendar plan ready for approval. Approve first, then generate images with text & final captions:
                     </span>
                     <button
                       type="button"

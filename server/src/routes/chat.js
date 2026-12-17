@@ -407,7 +407,7 @@ chatRouter.post("/channels", async (req, res, next) => {
       senderName: req.user.name,
       senderRole: req.user.role,
       text: resolvedClient
-        ? `Created project channel #${slug} for ${resolvedClient.name}. Sabhi assigned project members ko is channel ke Chrome notifications milenge.`
+        ? `Created project channel #${slug} for ${resolvedClient.name}. All assigned project members will receive Chrome notifications for this channel.`
         : `Created channel #${slug}.`,
     });
 

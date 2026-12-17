@@ -71,11 +71,11 @@ export function LogoDropzone({
       return f.type.startsWith("image/") || ["png", "jpg", "jpeg", "webp", "svg", "gif"].includes(ext);
     });
     if (incoming.length === 0) {
-      setErr("Sirf image logo files (.png, .jpg, .webp, .svg) hi upload karein.");
+      setErr("Please upload image logo files only (.png, .jpg, .webp, .svg).");
       return;
     }
     if (activeCount + incoming.length > maxLogos) {
-      setErr(`Maximum ${maxLogos} logos allowed hai (abhi ${activeCount} added hain).`);
+      setErr(`Maximum ${maxLogos} logos allowed (${activeCount} currently added).`);
       return;
     }
 
@@ -248,10 +248,10 @@ export function LogoDropzone({
             <div className="text-xs font-semibold text-slate-800">
               {busy
                 ? "Uploading logo..."
-                : "Yahan Brand Logo Drag & Drop karein ya Click karke select karein"}
+                : "Drag & drop Brand Logo here or click to select"}
             </div>
             <div className="text-[11px] text-slate-500">
-              Transparent PNG, Color Logo, White Logo, Dark Logo, Icon (Max {maxLogos}) • AI har post ke hisab se best logo pick karega
+              Transparent PNG, Color Logo, White Logo, Dark Logo, Icon (Max {maxLogos}) • AI automatically picks the best logo for each post
             </div>
           </div>
         </div>

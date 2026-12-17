@@ -55,7 +55,7 @@ export function CarouselSlideStudio({
 
         <div className="flex flex-wrap items-center gap-2">
           <label className="flex items-center gap-1.5 font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg px-2.5 py-1">
-            <span>Kitne Slides?</span>
+            <span>How Many Slides?</span>
             <select
               value={slideCount}
               disabled={isBusy}
@@ -144,7 +144,7 @@ export function CarouselSlideStudio({
       {/* Slide Cards Grid */}
       {slideItems.length === 0 ? (
         <div className="rounded-xl border border-dashed border-sky-300 bg-white p-5 text-center text-slate-600">
-          Abhi is {slideCount}-slide Carousel ke slides generate nahi hue hain. Step 3 me <strong>Regenerate Post Copy</strong> karein ya upar <strong>Generate All {slideCount} Slide Images</strong> click karein — AI automatically {slideCount} slides plan karke har slide ki alag image banayega!
+          No slides generated yet for this {slideCount}-slide Carousel. Click <strong>Regenerate Post Copy</strong> in Step 3 or click <strong>Generate All {slideCount} Slide Images</strong> above — AI will plan {slideCount} slides and create a custom visual for each slide!
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">

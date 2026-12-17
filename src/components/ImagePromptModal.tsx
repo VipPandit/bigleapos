@@ -62,7 +62,7 @@ export function ImagePromptModal({ open, post, client, onClose, onGenerated }: I
 
     if (mode === "edit" && post.mediaUrl) {
       if (editPrompt.trim().length < 3) {
-        setErr("Batayein is existing image me kya change karna hai (e.g. background dark blue karo, heading bold white me karo).");
+        setErr("Please specify what to change in this existing image (e.g., make the background dark blue, make the heading bold white).");
         return;
       }
       setBusy(true);
@@ -196,7 +196,7 @@ export function ImagePromptModal({ open, post, client, onClose, onGenerated }: I
                   )}
                 </div>
                 <div className="text-[11px] text-slate-500">
-                  Isi image me change karne ke liye <strong>Edit Same Image</strong> use karein, ya bilkul nayi image ke liye <strong>Regenerate New</strong>.
+                  Use <strong>Edit Same Image</strong> to tweak this visual, or <strong>Regenerate New</strong> to create a brand-new image.
                 </div>
                 <button
                   type="button"
@@ -247,14 +247,14 @@ export function ImagePromptModal({ open, post, client, onClose, onGenerated }: I
           {mode === "edit" && post.mediaUrl ? (
             <div>
               <label className="block font-semibold text-violet-800 mb-1">
-                Same Image Edit Prompt (Isi image me kya change karna hai?) *
+                Same Image Edit Prompt (What would you like to change in this image?) *
               </label>
               <textarea
                 required
                 rows={3}
                 value={editPrompt}
                 onChange={(e) => setEditPrompt(e.target.value)}
-                placeholder="e.g. Background ko dark navy gradient kar do, heading bold bright yellow me rakho, right side product me soft glow add karo..."
+                placeholder="e.g. Change background to dark navy gradient, make heading bold bright yellow, add soft glow on the product..."
                 className="w-full px-3 py-2 border border-violet-300 bg-violet-50/30 rounded-lg text-sm"
               />
             </div>
@@ -262,7 +262,7 @@ export function ImagePromptModal({ open, post, client, onClose, onGenerated }: I
             <>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">
-                  Kis Tarah Ki Image Banani Hai? (Style / Visual Type)
+                  What Style / Visual Type Do You Want?
                 </label>
                 <div className="flex flex-wrap gap-1.5 mb-1.5">
                   {IMAGE_STYLE_PRESETS.map((preset) => (
@@ -321,7 +321,7 @@ export function ImagePromptModal({ open, post, client, onClose, onGenerated }: I
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block font-semibold text-emerald-700 mb-1">
-                Do's — Kaise Banaye (Include)
+                Do's — What to Include
               </label>
               <textarea
                 rows={2}
@@ -333,7 +333,7 @@ export function ImagePromptModal({ open, post, client, onClose, onGenerated }: I
             </div>
             <div>
               <label className="block font-semibold text-rose-700 mb-1">
-                Don'ts — Kaise NAHI Banaye (Avoid)
+                Don'ts — What to Avoid
               </label>
               <textarea
                 rows={2}
@@ -348,7 +348,7 @@ export function ImagePromptModal({ open, post, client, onClose, onGenerated }: I
           {clientLogos.length > 0 && (
             <div>
               <label className="block font-semibold text-slate-700 mb-1">
-                Brand Logo Choice (Post ke hisab se auto ya manual select karein)
+                Brand Logo Choice (Auto-pick or manually select for this post)
               </label>
               <select
                 value={logoVariant}

@@ -741,7 +741,7 @@ export function TeamChatPanel({
       // Fallback below to Ctrl+V prompt
     }
     textareaRef.current?.focus();
-    setChatError("Screenshot copy karke yahan Ctrl+V (ya Cmd+V) press karein — turant attach ho jayega!");
+    setChatError("Copy a screenshot and press Ctrl+V (or Cmd+V) here to attach it instantly!");
   }
 
   async function handleSend(e?: React.FormEvent) {
@@ -837,7 +837,7 @@ export function TeamChatPanel({
         const errData = await res.json().catch(() => ({}));
         throw new Error(
           errData?.error === "Chat file not found"
-            ? `"${att.originalName || "File"}" purane server restart ke time hat gayi thi (cloud backup se pehle ki hai). Dobara upload karne par hamesha MongoDB me safe rahegi.`
+            ? `"${att.originalName || "File"}" was uploaded before cloud backup enabled. Re-upload to store permanently.`
             : errData?.error || `Download failed (${res.status})`
         );
       }
@@ -1675,7 +1675,7 @@ export function TeamChatPanel({
           ) : messages.length === 0 ? (
             <div className="text-center py-10 text-xs text-slate-400 space-y-1">
               <div className="font-semibold text-slate-600">No messages yet</div>
-              <div>Message likhein ya Image / Video / Document drop karein!</div>
+              <div>Write a message or drop an Image / Video / Document here!</div>
             </div>
           ) : (
             messages.map((m) => {
@@ -1827,7 +1827,7 @@ export function TeamChatPanel({
                               <div key={att.id} className="space-y-1">
                                 {isBroken ? (
                                   <div className="px-3 py-2 rounded-xl bg-black/15 text-[11px]">
-                                    Image server reset se pehle upload hui thi (dobara upload karein).
+                                    Image was uploaded before cloud storage was active (please re-upload).
                                   </div>
                                 ) : (
                                   <button
@@ -1871,7 +1871,7 @@ export function TeamChatPanel({
                               <div key={att.id} className="space-y-1">
                                 {isBroken ? (
                                   <div className="px-3 py-2 rounded-xl bg-black/20 text-[11px]">
-                                    Video cloud backup se pehle upload hui thi — naya video upload hamesha safe rahega.
+                                    Video was uploaded before cloud backup — new video uploads are always preserved.
                                   </div>
                                 ) : (
                                   <video

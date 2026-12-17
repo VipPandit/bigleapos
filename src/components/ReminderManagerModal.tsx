@@ -69,7 +69,7 @@ export function ReminderManagerModal() {
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
     if (!title.trim()) {
-      setErrMsg("Task reminder title zaroori hai.");
+      setErrMsg("Task reminder title is required.");
       return;
     }
     setSaving(true);
@@ -150,7 +150,7 @@ export function ReminderManagerModal() {
             <div className="min-w-0">
               <div className="font-bold text-sm truncate">My Personal Task Reminders & Alarms</div>
               <div className="text-[11px] text-indigo-200 truncate">
-                {user?.name || "You"} ke liye private alarms • Exact date & AM/PM time par notification + alarm bajega
+                Private alarms for {user?.name || "You"} • Notification + alarm rings at the exact scheduled date & AM/PM time
               </div>
             </div>
           </div>
@@ -232,7 +232,7 @@ export function ReminderManagerModal() {
                 <input
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  placeholder="e.g. Client reel send karni hai / Follow-up call"
+                  placeholder="e.g. Send client reel / Follow-up call"
                   className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg text-xs bg-white outline-none focus:border-indigo-400"
                 />
               </div>
@@ -326,7 +326,7 @@ export function ReminderManagerModal() {
 
             <div className="flex items-center justify-between pt-1">
               <div className="text-[11px] text-slate-500">
-                Alarm bajega: <b className="text-slate-800">{dateStr}</b> at{" "}
+                Alarm will ring on <b className="text-slate-800">{dateStr}</b> at{" "}
                 <b className="text-indigo-700">
                   {String(hour12).padStart(2, "0")}:{String(minute).padStart(2, "0")} {ampm} IST
                 </b>
@@ -351,7 +351,7 @@ export function ReminderManagerModal() {
             </div>
             {activeList.length === 0 ? (
               <div className="p-5 rounded-xl border border-dashed border-slate-200 text-center text-xs text-slate-400">
-                Abhi koi active alarm set nahi hai. Upar date & AM/PM time choose karke set karein.
+                No active alarms set yet. Pick a date and AM/PM time above to schedule one.
               </div>
             ) : (
               <div className="space-y-2">

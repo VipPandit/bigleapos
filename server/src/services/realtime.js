@@ -382,7 +382,7 @@ export async function ensureDefaultGeneralChannel() {
     createdById: "system",
     createdByName: "Big Leap OS",
     lastMessageAt: new Date().toISOString(),
-    lastMessageText: "Welcome to Big Leap Team Chat! Project channels create karein aur instant Chrome alerts paayein.",
+    lastMessageText: "Welcome to Big Leap Team Chat! Create project channels and receive instant Chrome alerts.",
     lastSenderName: "Big Leap Bot",
   });
   generalEnsured = true;

@@ -1728,7 +1728,7 @@ export async function runEditExistingPostImage({
   const start = Date.now();
   const cleanEdit = String(editPrompt || "").trim();
   if (!cleanEdit || cleanEdit.length < 3) {
-    throw new Error("Same image edit karne ke liye batayein isme kya change karna hai.");
+    throw new Error("Please describe what you want to change to edit this image.");
   }
 
   const post = await Post.findOne({ id: postId });
@@ -1738,7 +1738,7 @@ export async function runEditExistingPostImage({
   const slideIdx = slideNum ? existingSlides.findIndex((s) => Number(s.slideNumber) === slideNum) : -1;
   const targetSourceUrl = slideIdx !== -1 ? existingSlides[slideIdx].mediaUrl : post.mediaUrl;
   if (!targetSourceUrl) {
-    throw new Error(slideNum ? `Slide ${slideNum} ke liye pehle image generate karein.` : "Is post ke liye abhi koi generated image nahi hai — pehle image generate karein.");
+    throw new Error(slideNum ? `Please generate an image for Slide ${slideNum} first.` : "No generated image exists for this post yet — please generate an image first.");
   }
 
   const [{ client }, keys] = await Promise.all([getClientBrainContext(post.clientId), getKeys()]);

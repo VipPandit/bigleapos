@@ -588,7 +588,7 @@ clientsRouter.post("/:id/logos", upload.array("files", 5), async (req, res, next
 
     const uploadedFiles = req.files || [];
     if (uploadedFiles.length === 0) {
-      return res.status(400).json({ error: "Kam se kam 1 brand logo image file upload karein (PNG, JPG, WEBP, SVG)." });
+      return res.status(400).json({ error: "Please upload at least 1 brand logo image file (PNG, JPG, WEBP, SVG)." });
     }
 
     const existingLogos = Array.isArray(client.logos) ? [...client.logos] : [];

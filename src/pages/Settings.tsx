@@ -134,7 +134,7 @@ export function Settings() {
       }
       setSavedMsg(
         res.inProgress || res.migration?.inProgress
-          ? "Background migration started — progress har 3 second me auto-update hoga (zero timeout, zero data loss)."
+          ? "Background migration started — progress auto-updates every 3 seconds (zero timeout, zero data loss)."
           : "Cloudinary migration completed cleanly without deleting active project data."
       );
     } catch (err: any) {
@@ -467,7 +467,7 @@ export function Settings() {
       <Card>
         <CardHeader
           title="Cloudinary Storage & Zero-Loss Migration"
-          subtitle="Nayi chat images, videos, logos & AI media auto Cloudinary par jati hain; purani MongoDB files safely yahan se shift kar sakte hain"
+          subtitle="New chat images, videos, logos & AI media auto-upload to Cloudinary; migrate existing MongoDB files safely here"
           action={
             <Button size="sm" variant="secondary" icon={RefreshCw} onClick={refreshCloudStatus} disabled={cloudLoading}>
               {cloudLoading ? "Checking..." : "Refresh Storage"}
@@ -548,7 +548,7 @@ export function Settings() {
                 <div className="mt-1.5 text-slate-500">
                   {cloudStatus?.configured
                     ? cloudStatus?.usage?.error || "Connected (refresh to view quota)"
-                    : "Upar Cloudinary Cloud Name, API Key aur API Secret save karein."}
+                    : "Save your Cloudinary Cloud Name, API Key, and API Secret above."}
                 </div>
               )}
             </div>
@@ -575,7 +575,7 @@ export function Settings() {
                   onChange={(e) => setCleanGridFsAfter(e.target.checked)}
                   className="mt-0.5"
                 />
-                <span>Cloudinary upload verify hone ke baad hi MongoDB duplicate media chunks clean karein (Zero Data Loss)</span>
+                <span>Clean up duplicate MongoDB media chunks only after verifying Cloudinary uploads (Zero Data Loss)</span>
               </label>
               <Button
                 size="sm"
