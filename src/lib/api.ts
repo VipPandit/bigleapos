@@ -488,13 +488,15 @@ export const api = {
   saveApiKeys: (body: any) => apiFetch<any>("/api/settings/keys", { method: "PUT", body: JSON.stringify(body) }),
   testSmtpEmail: (body?: {
     toEmail?: string;
+    brevoApiKey?: string;
+    resendApiKey?: string;
     smtpHost?: string;
     smtpPort?: string;
     smtpUser?: string;
     smtpPass?: string;
     smtpFrom?: string;
   }) =>
-    apiFetch<{ ok: boolean; recipient: string; saved?: boolean }>("/api/settings/test-smtp", {
+    apiFetch<{ ok: boolean; provider?: string; recipient: string; saved?: boolean }>("/api/settings/test-smtp", {
       method: "POST",
       body: JSON.stringify(body || {}),
     }),

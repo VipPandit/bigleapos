@@ -149,13 +149,16 @@ export function Settings() {
     try {
       const res = await api.testSmtpEmail({
         toEmail: keys.smtpUser || undefined,
+        brevoApiKey: keys.brevoApiKey || "",
+        resendApiKey: keys.resendApiKey || "",
         smtpHost: keys.smtpHost || "",
         smtpPort: String(keys.smtpPort || "587"),
         smtpUser: keys.smtpUser || "",
         smtpPass: keys.smtpPass || "",
         smtpFrom: keys.smtpFrom || "",
       });
-      const msg = `Test email sent to ${res.recipient}! SMTP credentials verified & saved for Forgot Password resets.`;
+      const via = res.provider ? ` via ${res.provider.toUpperCase()}` : "";
+      const msg = `Test email sent to ${res.recipient}${via}! Email delivery verified & saved for Forgot Password resets.`;
       setVaultFeedback({ ok: true, text: msg });
       setSavedMsg(msg);
       await loadSettings();
@@ -413,32 +416,65 @@ export function Settings() {
               className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg font-mono text-xs"
             />
           </div>
-          <div className="md:col-span-2 pt-3 mt-1 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-bold text-slate-700 uppercase tracking-wide">
-              SMTP Email Delivery (Approvals & Forgot Password Reset)
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() =>
-                  setKeys((prev: any) => ({
-                    ...prev,
-                    smtpHost: "smtp.hostinger.com",
-                    smtpPort: "465",
-                  }))
-                }
-                className="px-2.5 py-1 rounded-md border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-[11px] font-semibold"
-              >
-                Use Hostinger Preset (smtp.hostinger.com : 465)
-              </button>
-              <Badge color={flags.smtp ? "green" : smtpStatus?.missing?.length && (keys.smtpUser || keys.smtpHost || keys.smtpPass) ? "amber" : "slate"}>
-                {flags.smtp
-                  ? `Ready (${smtpStatus?.source === "env" ? "Env" : "Vault"})`
-                  : smtpStatus?.missing?.length && (keys.smtpUser || keys.smtpHost || keys.smtpPass)
-                  ? `Missing: ${smtpStatus.missing.join(", ")}`
-                  : "Not Set"}
-              </Badge>
+          <div className="md:col-span-2 pt-3 mt-1 border-t border-slate-200 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-700 uppercase tracking-wide">
+                Email Delivery (Approvals & Forgot Password Reset)
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setKeys((prev: any) => ({
+                      ...prev,
+                      smtpHost: "smtp.hostinger.com",
+                      smtpPort: "465",
+                    }))
+                  }
+                  className="px-2.5 py-1 rounded-md border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-[11px] font-semibold"
+                >
+                  Use Hostinger Preset (smtp.hostinger.com : 465)
+                </button>
+                <Badge color={flags.smtp ? "green" : smtpStatus?.missing?.length && (keys.smtpUser || keys.smtpHost || keys.smtpPass) ? "amber" : "slate"}>
+                  {flags.smtp
+                    ? smtpStatus?.httpsProvider
+                      ? `Ready via ${String(smtpStatus.httpsProvider).toUpperCase()} (${smtpStatus?.source === "env" ? "Env" : "Vault"})`
+                      : `Ready (${smtpStatus?.source === "env" ? "Env" : "Vault"})`
+                    : smtpStatus?.missing?.length && (keys.smtpUser || keys.smtpHost || keys.smtpPass)
+                    ? `Missing: ${smtpStatus.missing.join(", ")}`
+                    : "Not Set"}
+                </Badge>
+              </div>
             </div>
+            <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
+              <strong>Render Free Note:</strong> Render Free web services block outbound SMTP ports <code>465</code> & <code>587</code> (Connection timeout). For instant free email delivery over HTTPS (port <code>443</code>), paste a free <strong>Brevo API Key</strong> (300/day, verify any sender email in 1 click) or <strong>Resend API Key</strong> below.
+            </div>
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-slate-600 flex items-center justify-between">
+              <span>Brevo API Key (Recommended for Render Free • HTTPS 443)</span>
+              <Badge color={flags.brevo ? "green" : "slate"}>{flags.brevo ? "Set" : "Optional"}</Badge>
+            </label>
+            <input
+              type="password"
+              value={keys.brevoApiKey || ""}
+              onChange={(e) => setKeys({ ...keys, brevoApiKey: e.target.value })}
+              placeholder="xkeysib-..."
+              className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg font-mono text-xs"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-slate-600 flex items-center justify-between">
+              <span>Resend API Key (Alternative • HTTPS 443)</span>
+              <Badge color={flags.resend ? "green" : "slate"}>{flags.resend ? "Set" : "Optional"}</Badge>
+            </label>
+            <input
+              type="password"
+              value={keys.resendApiKey || ""}
+              onChange={(e) => setKeys({ ...keys, resendApiKey: e.target.value })}
+              placeholder="re_..."
+              className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg font-mono text-xs"
+            />
           </div>
           <div>
             <label className="text-xs font-semibold text-slate-600">SMTP Host</label>

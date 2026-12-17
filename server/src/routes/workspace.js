@@ -931,10 +931,14 @@ workspaceRouter.get("/settings", requireAdmin, async (_req, res, next) => {
         grok: Boolean(rawKeys.xaiGrokApiKey),
         whatsapp: Boolean(rawKeys.whatsappToken && rawKeys.whatsappPhoneId),
         smtp: Boolean(smtpCfg.configured),
+        brevo: Boolean(smtpCfg.brevoApiKey),
+        resend: Boolean(smtpCfg.resendApiKey),
         cloudinary: Boolean(cloudinaryCfg.configured),
       },
       smtpStatus: {
         configured: Boolean(smtpCfg.configured),
+        httpsProvider: smtpCfg.httpsProvider || "",
+        smtpConfigured: Boolean(smtpCfg.smtpConfigured),
         source: smtpCfg.source || "none",
         missing: smtpCfg.missing || [],
         host: smtpCfg.host || "",
@@ -1002,6 +1006,7 @@ workspaceRouter.put("/settings/keys", requireAdmin, async (req, res, next) => {
       migrationStarted,
       smtpStatus: {
         configured: Boolean(smtpCfg.configured),
+        httpsProvider: smtpCfg.httpsProvider || "",
         source: smtpCfg.source || "none",
         missing: smtpCfg.missing || [],
       },
@@ -1016,6 +1021,8 @@ workspaceRouter.post("/settings/test-smtp", requireAdmin, async (req, res, next)
     const body = req.body || {};
     const toEmail = String(body.toEmail || body.smtpUser || req.user?.email || "").trim();
     const overrides = {
+      brevoApiKey: typeof body.brevoApiKey === "string" ? body.brevoApiKey : "",
+      resendApiKey: typeof body.resendApiKey === "string" ? body.resendApiKey : "",
       smtpHost: typeof body.smtpHost === "string" ? body.smtpHost : "",
       smtpPort: typeof body.smtpPort === "string" || typeof body.smtpPort === "number" ? String(body.smtpPort) : "",
       smtpUser: typeof body.smtpUser === "string" ? body.smtpUser : "",
@@ -1024,22 +1031,24 @@ workspaceRouter.post("/settings/test-smtp", requireAdmin, async (req, res, next)
     };
     const result = await sendSmtpTestEmail({ toEmail, overrides });
 
-    // Auto-save working SMTP credentials entered in the form so Forgot Password works immediately
+    // Auto-save working email credentials entered in the form so Forgot Password works immediately
     const hasUnsavedInputs =
+      (overrides.brevoApiKey && !overrides.brevoApiKey.includes("••••")) ||
+      (overrides.resendApiKey && !overrides.resendApiKey.includes("••••")) ||
       (overrides.smtpHost && !overrides.smtpHost.includes("••••")) ||
       (overrides.smtpUser && !overrides.smtpUser.includes("••••")) ||
       (overrides.smtpPass && !overrides.smtpPass.includes("••••"));
     if (hasUnsavedInputs && result.resolvedConfig?.configured) {
       const row = await Setting.findOne({ key: "api_keys" }).lean();
       const prev = row ? decryptJson(row.valueEncrypted) : {};
-      const nextKeys = {
-        ...prev,
-        smtpHost: result.resolvedConfig.host,
-        smtpPort: String(result.resolvedConfig.port || 587),
-        smtpUser: result.resolvedConfig.user,
-        smtpPass: result.resolvedConfig.pass,
-        smtpFrom: result.resolvedConfig.from,
-      };
+      const nextKeys = { ...prev };
+      if (result.resolvedConfig.brevoApiKey) nextKeys.brevoApiKey = result.resolvedConfig.brevoApiKey;
+      if (result.resolvedConfig.resendApiKey) nextKeys.resendApiKey = result.resolvedConfig.resendApiKey;
+      if (result.resolvedConfig.host) nextKeys.smtpHost = result.resolvedConfig.host;
+      if (result.resolvedConfig.port) nextKeys.smtpPort = String(result.resolvedConfig.port);
+      if (result.resolvedConfig.user) nextKeys.smtpUser = result.resolvedConfig.user;
+      if (result.resolvedConfig.pass) nextKeys.smtpPass = result.resolvedConfig.pass;
+      if (result.resolvedConfig.from) nextKeys.smtpFrom = result.resolvedConfig.from;
       await Setting.updateOne(
         { key: "api_keys" },
         { $set: { valueEncrypted: encryptJson(nextKeys), isSecret: true } },
@@ -1047,7 +1056,7 @@ workspaceRouter.post("/settings/test-smtp", requireAdmin, async (req, res, next)
       );
     }
 
-    res.json({ ok: true, recipient: result.recipient, saved: true });
+    res.json({ ok: true, provider: result.provider, recipient: result.recipient, saved: true });
   } catch (err) {
     next(err);
   }

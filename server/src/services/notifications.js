@@ -35,10 +35,28 @@ function formatSmtpSendError(err) {
   if (/535|Username and Password not accepted|Invalid login|EAUTH/i.test(msg)) {
     return "SMTP authentication failed (535). Check your SMTP Username and Password — for Gmail/Google Workspace, generate a 16-character App Password (2-Step Verification must be ON).";
   }
-  if (/ETIMEDOUT|ECONNREFUSED|ENOTFOUND|ECONNRESET|Greeting never received/i.test(msg)) {
-    return `Could not reach SMTP server (${msg}). Verify SMTP Host and Port (try 587 for STARTTLS or 465 for SSL).`;
+  if (/Connection timeout|ETIMEDOUT|ECONNREFUSED|ENOTFOUND|ECONNRESET|Greeting never received|socket close/i.test(msg)) {
+    return `SMTP Connection Timeout (${msg}). Render Free servers block outbound SMTP ports 465 & 587 — add a free Brevo API Key or Resend API Key (HTTPS port 443) in Settings -> AI & Notification API Vault so emails deliver from Render!`;
   }
   return msg;
+}
+
+function parseSenderIdentity(rawFrom = "", fallbackEmail = "") {
+  const s = String(rawFrom || "").trim();
+  const match = s.match(/^(.+?)\s*<([^>]+)>$/);
+  if (match) {
+    return {
+      name: match[1].replace(/^["']|["']$/g, "").trim() || "Big Leap OS",
+      email: match[2].trim(),
+    };
+  }
+  if (s.includes("@")) {
+    return { name: "Big Leap OS", email: s };
+  }
+  return {
+    name: "Big Leap OS",
+    email: String(fallbackEmail || "noreply@bigleap.marketing").trim(),
+  };
 }
 
 export async function resolveSmtpConfig(overrides = {}) {
@@ -54,6 +72,9 @@ export async function resolveSmtpConfig(overrides = {}) {
     }
     return "";
   };
+
+  const brevoApiKey = pick(overrides.brevoApiKey, keys.brevoApiKey, process.env.BREVO_API_KEY);
+  const resendApiKey = pick(overrides.resendApiKey, keys.resendApiKey, process.env.RESEND_API_KEY);
 
   const user = pick(
     overrides.smtpUser,
@@ -79,28 +100,128 @@ export async function resolveSmtpConfig(overrides = {}) {
   const from = pick(overrides.smtpFrom, keys.smtpFrom, process.env.SMTP_FROM, process.env.MAIL_FROM) || user;
 
   const missing = [];
-  if (!host) missing.push("SMTP Host");
-  if (!user) missing.push("SMTP Username / Email");
-  if (!pass) missing.push("SMTP App Password");
+  if (!brevoApiKey && !resendApiKey) {
+    if (!host) missing.push("SMTP Host");
+    if (!user) missing.push("SMTP Username / Email");
+    if (!pass) missing.push("SMTP App Password");
+  }
 
-  const hasVault = Boolean((keys.smtpHost || inferSmtpHostFromEmail(keys.smtpUser)) && keys.smtpUser && keys.smtpPass);
-  const hasEnv = Boolean(
+  const smtpConfigured = Boolean(host && user && pass);
+  const httpsProvider = brevoApiKey ? "brevo" : resendApiKey ? "resend" : "";
+  const configured = Boolean(httpsProvider || smtpConfigured);
+
+  const hasVaultSmtp = Boolean((keys.smtpHost || inferSmtpHostFromEmail(keys.smtpUser)) && keys.smtpUser && keys.smtpPass);
+  const hasVaultHttps = Boolean(keys.brevoApiKey || keys.resendApiKey);
+  const hasEnvSmtp = Boolean(
     (process.env.SMTP_HOST || process.env.MAIL_HOST || inferSmtpHostFromEmail(process.env.SMTP_USER || process.env.SMTP_EMAIL || "")) &&
       (process.env.SMTP_USER || process.env.SMTP_USERNAME || process.env.SMTP_EMAIL || process.env.MAIL_USER) &&
       (process.env.SMTP_PASS || process.env.SMTP_PASSWORD || process.env.SMTP_APP_PASSWORD || process.env.MAIL_PASS)
   );
+  const hasEnvHttps = Boolean(process.env.BREVO_API_KEY || process.env.RESEND_API_KEY);
 
   return {
+    brevoApiKey,
+    resendApiKey,
+    httpsProvider,
+    smtpConfigured,
     host,
     port,
     secure: port === 465,
     user,
     pass,
     from: from || user,
-    configured: Boolean(host && user && pass),
+    configured,
     missing,
-    source: hasVault ? "vault" : hasEnv ? "env" : "none",
+    source: hasVaultHttps || hasVaultSmtp ? "vault" : hasEnvHttps || hasEnvSmtp ? "env" : "none",
   };
+}
+
+export async function deliverEmail({ toEmail, subject, html = "", text = "", overrides = {} }) {
+  const cfg = await resolveSmtpConfig(overrides);
+  if (!cfg.configured) {
+    const missingHint = cfg.missing?.length ? ` Missing: ${cfg.missing.join(", ")}.` : "";
+    const err = new Error(
+      `Email delivery is not configured yet.${missingHint} Open Settings -> API Vault as Super Admin and configure Brevo/Resend API Key (HTTPS) or SMTP credentials.`
+    );
+    err.status = 400;
+    throw err;
+  }
+
+  const recipient = String(toEmail || "").trim();
+  if (!recipient) {
+    const err = new Error("Recipient email address is required.");
+    err.status = 400;
+    throw err;
+  }
+
+  const sender = parseSenderIdentity(cfg.from, cfg.user);
+
+  if (cfg.brevoApiKey) {
+    const payload = {
+      sender: { name: sender.name, email: sender.email },
+      to: [{ email: recipient }],
+      subject,
+    };
+    if (html) payload.htmlContent = html;
+    if (text) payload.textContent = text;
+    const res = await fetch("https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: {
+        "api-key": cfg.brevoApiKey,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(data?.message || `Brevo email API failed (${res.status}). Check Brevo API Key and verified sender (${sender.email}).`);
+      err.status = 400;
+      throw err;
+    }
+    return { ok: true, provider: "brevo", recipient, resolvedConfig: cfg };
+  }
+
+  if (cfg.resendApiKey) {
+    const payload = {
+      from: `${sender.name} <${sender.email}>`,
+      to: [recipient],
+      subject,
+    };
+    if (html) payload.html = html;
+    if (text) payload.text = text;
+    const res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${cfg.resendApiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(data?.message || `Resend email API failed (${res.status}). Check Resend API Key and verified sender domain.`);
+      err.status = 400;
+      throw err;
+    }
+    return { ok: true, provider: "resend", recipient, resolvedConfig: cfg };
+  }
+
+  const transporter = createSmtpTransporter(cfg);
+  try {
+    await transporter.sendMail({
+      from: cfg.from,
+      to: recipient,
+      subject,
+      html: html || undefined,
+      text: text || undefined,
+    });
+  } catch (mailErr) {
+    const err = new Error(formatSmtpSendError(mailErr));
+    err.status = 400;
+    throw err;
+  }
+  return { ok: true, provider: "smtp", recipient, resolvedConfig: cfg };
 }
 
 export function createSmtpTransporter(smtp) {
@@ -124,17 +245,6 @@ function escapeHtml(value = "") {
 }
 
 export async function sendPasswordResetEmail({ toEmail, name, role, newPassword, loginUrl = "" }) {
-  const smtp = await resolveSmtpConfig();
-  if (!smtp.configured) {
-    const missingHint = smtp.missing?.length ? ` Missing: ${smtp.missing.join(", ")}.` : "";
-    const err = new Error(
-      `Email delivery (SMTP) is not configured yet.${missingHint} Open Settings -> API Vault as Super Admin, fill SMTP Host, Username & App Password, and click "Save Encrypted API Keys".`
-    );
-    err.status = 400;
-    throw err;
-  }
-
-  const transporter = createSmtpTransporter(smtp);
   const roleLabel = role === "super_admin" ? "Super Admin" : role === "admin" ? "Admin" : "Team Member";
   const safeName = escapeHtml(name || "Team Member");
   const safeEmail = escapeHtml(toEmail);
@@ -184,48 +294,30 @@ export async function sendPasswordResetEmail({ toEmail, name, role, newPassword,
     (loginUrl ? `Login URL: ${loginUrl}\n\n` : "") +
     `Please sign in and update your password immediately from Profile -> Change Password.`;
 
-  try {
-    await transporter.sendMail({
-      from: smtp.from,
-      to: toEmail,
-      subject: "[Big Leap OS] Your New Login Password",
-      html,
-      text,
-    });
-  } catch (mailErr) {
-    const err = new Error(formatSmtpSendError(mailErr));
-    err.status = 400;
-    throw err;
-  }
+  await deliverEmail({
+    toEmail,
+    subject: "[Big Leap OS] Your New Login Password",
+    html,
+    text,
+  });
 
   return { ok: true, recipient: toEmail };
 }
 
 export async function sendSmtpTestEmail({ toEmail, overrides = {} } = {}) {
-  const smtp = await resolveSmtpConfig(overrides);
-  if (!smtp.configured) {
-    const missingHint = smtp.missing?.length ? ` Missing: ${smtp.missing.join(", ")}.` : "";
-    const err = new Error(
-      `Cannot send test email yet.${missingHint} Fill in SMTP Host, Username / Email, and App Password.`
-    );
+  const cfg = await resolveSmtpConfig(overrides);
+  const recipient = String(toEmail || cfg.user).trim();
+  if (!recipient) {
+    const err = new Error("Enter a recipient email (or SMTP Username / Email) to receive the test email.");
     err.status = 400;
     throw err;
   }
-  const recipient = String(toEmail || smtp.user).trim();
-  const transporter = createSmtpTransporter(smtp);
-  try {
-    await transporter.sendMail({
-      from: smtp.from,
-      to: recipient,
-      subject: "[Big Leap OS] SMTP Email Test Successful",
-      text: "Your Big Leap OS SMTP configuration works! Approval emails and Forgot Password resets will deliver to this inbox.",
-    });
-  } catch (mailErr) {
-    const err = new Error(formatSmtpSendError(mailErr));
-    err.status = 400;
-    throw err;
-  }
-  return { ok: true, recipient, resolvedConfig: smtp };
+  return deliverEmail({
+    toEmail: recipient,
+    subject: "[Big Leap OS] Email Delivery Test Successful",
+    text: "Your Big Leap OS email delivery works! Approval emails and Forgot Password resets will deliver to this inbox.",
+    overrides,
+  });
 }
 
 const TOKEN_SECRET = process.env.ENCRYPTION_KEY || "bigleap-approval-signing-secret";
@@ -280,19 +372,17 @@ export async function sendApprovalReminder(post, kind = "manual") {
   const smtp = await resolveSmtpConfig();
   if (smtp.configured && client?.contactEmail) {
     try {
-      const transporter = createSmtpTransporter(smtp);
-      await transporter.sendMail({
-        from: smtp.from,
-        to: client.contactEmail,
+      const delivered = await deliverEmail({
+        toEmail: client.contactEmail,
         subject: `[Big Leap] Content Approval Needed: ${post.topic}`,
         text: messageText,
       });
-      channels.push({ channel: "email", ok: true });
+      channels.push({ channel: "email", provider: delivered.provider, ok: true });
     } catch (err) {
       channels.push({ channel: "email", ok: false, error: err.message });
     }
   } else {
-    channels.push({ channel: "email", ok: true, simulated: true, note: "SMTP credentials not set; logged locally" });
+    channels.push({ channel: "email", ok: true, simulated: true, note: "Email credentials not set; logged locally" });
   }
 
   await AutomationLog.create({
@@ -364,10 +454,8 @@ export async function sendCalendarApprovalEmail({ client, posts, toEmail, baseUr
 
   if (smtp.configured) {
     try {
-      const transporter = createSmtpTransporter(smtp);
-      await transporter.sendMail({
-        from: smtp.from,
-        to: recipient,
+      await deliverEmail({
+        toEmail: recipient,
         subject: `[Big Leap Approval] ${client?.name} — ${posts.length} Scheduled Social Posts`,
         html,
         text: itemsWithLinks
