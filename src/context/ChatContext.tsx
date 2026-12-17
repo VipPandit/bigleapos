@@ -1476,18 +1476,16 @@ export function ChatProvider({
         try {
           const notif = JSON.parse(ev.data);
           if (!notif?.id) return;
-          setUnreadNotifications((prev) => (prev.some((n) => n.id === notif.id) ? prev : [notif, ...prev]));
           const viewingSameChannel =
             notif.channelId &&
             notif.channelId === activeChannelRef.current &&
             chatVisibleRef.current &&
             document.visibilityState === "visible";
           if (!viewingSameChannel) {
-            fireChromeAndToastNotification(notif);
-          } else {
-            seenNotifIdsRef.current.add(notif.id);
-            saveSeenIds(seenNotifIdsRef.current);
+            setUnreadNotifications((prev) => (prev.some((n) => n.id === notif.id) ? prev : [notif, ...prev]));
           }
+          // Always trigger sound, popup, and Chrome notification for incoming messages—even when the active chat window is open
+          fireChromeAndToastNotification(notif);
           window.dispatchEvent(new CustomEvent("bigleap:notification", { detail: notif }));
         } catch { }
       });
