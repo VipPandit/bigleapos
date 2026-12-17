@@ -15,6 +15,7 @@ export function inferSmtpHostFromEmail(email = "") {
   if (domain === "zoho.com") return "smtp.zoho.com";
   if (domain === "outlook.com" || domain === "hotmail.com" || domain === "live.com") return "smtp.office365.com";
   if (domain === "yahoo.com") return "smtp.mail.yahoo.com";
+  if (domain === "bigleap.marketing") return "smtp.hostinger.com";
   return "";
 }
 

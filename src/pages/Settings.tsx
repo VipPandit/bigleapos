@@ -413,9 +413,24 @@ export function Settings() {
               className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg font-mono text-xs"
             />
           </div>
-          <div>
-            <label className="text-xs font-semibold text-slate-600 flex items-center justify-between">
-              <span>SMTP Host (Approvals & Password Reset Emails)</span>
+          <div className="md:col-span-2 pt-3 mt-1 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-bold text-slate-700 uppercase tracking-wide">
+              SMTP Email Delivery (Approvals & Forgot Password Reset)
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setKeys((prev: any) => ({
+                    ...prev,
+                    smtpHost: "smtp.hostinger.com",
+                    smtpPort: "465",
+                  }))
+                }
+                className="px-2.5 py-1 rounded-md border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-[11px] font-semibold"
+              >
+                Use Hostinger Preset (smtp.hostinger.com : 465)
+              </button>
               <Badge color={flags.smtp ? "green" : smtpStatus?.missing?.length && (keys.smtpUser || keys.smtpHost || keys.smtpPass) ? "amber" : "slate"}>
                 {flags.smtp
                   ? `Ready (${smtpStatus?.source === "env" ? "Env" : "Vault"})`
@@ -423,11 +438,14 @@ export function Settings() {
                   ? `Missing: ${smtpStatus.missing.join(", ")}`
                   : "Not Set"}
               </Badge>
-            </label>
+            </div>
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-slate-600">SMTP Host</label>
             <input
               value={keys.smtpHost || ""}
               onChange={(e) => setKeys({ ...keys, smtpHost: e.target.value })}
-              placeholder="smtp.gmail.com or smtp.zoho.in"
+              placeholder="smtp.hostinger.com or smtp.gmail.com"
               className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg font-mono text-xs"
             />
           </div>
@@ -436,7 +454,7 @@ export function Settings() {
             <input
               value={keys.smtpPort || "587"}
               onChange={(e) => setKeys({ ...keys, smtpPort: e.target.value })}
-              placeholder="587"
+              placeholder="465 (SSL) or 587 (TLS)"
               className="w-full mt-1 px-3 py-2 border border-slate-200 rounded-lg font-mono text-xs"
             />
           </div>
