@@ -5,6 +5,53 @@ import { ChatChannel, User, UserNotification } from "../models/index.js";
 const sseClientsByUser = new Map();
 // Map<userId, Map<tabId, number>> for tabs actively heartbeating even while SSE reconnects
 const activeHeartbeatsByUser = new Map();
+// Track last time we persisted automatic active-session seconds per user
+const lastActivePersistByUser = new Map();
+
+function getTodayIstString() {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Kolkata",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
+async function persistActiveTimeTick(uid) {
+  const now = Date.now();
+  const prevMs = lastActivePersistByUser.get(uid) || 0;
+  if (!prevMs) {
+    lastActivePersistByUser.set(uid, now);
+    return;
+  }
+  const elapsedSec = Math.floor((now - prevMs) / 1000);
+  if (elapsedSec < 15) return; // debounce writes to at most once every 15s
+  lastActivePersistByUser.set(uid, now);
+  const deltaSec = Math.min(45, elapsedSec); // cap single tick at 45s so sleep doesn't inflate
+  const todayStr = getTodayIstString();
+  try {
+    const u = await User.findById(uid).select("activeTodayDate activeTodaySeconds activeTotalSeconds").lean();
+    if (!u) return;
+    const isSameDay = u.activeTodayDate === todayStr;
+    const nextTodaySec = (isSameDay ? Number(u.activeTodaySeconds) || 0 : 0) + deltaSec;
+    const nextTotalSec = (Number(u.activeTotalSeconds) || 0) + deltaSec;
+    await User.updateOne(
+      { _id: uid },
+      {
+        $set: {
+          activeTodayDate: todayStr,
+          activeTodaySeconds: nextTodaySec,
+          activeTotalSeconds: nextTotalSec,
+          lastSeenAt: new Date().toISOString(),
+        },
+      }
+    );
+  } catch {}
+}
 
 function hasActiveTabs(uid) {
   const sseBucket = sseClientsByUser.get(uid);
@@ -79,6 +126,7 @@ export function touchUserPresence(userId, { tabId = "", online = true } = {}) {
         }
       }
     }
+    void persistActiveTimeTick(uid);
     if (!wasOnline) {
       void recordUserLastSeen(uid, true);
     }
@@ -105,6 +153,9 @@ export function touchUserPresence(userId, { tabId = "", online = true } = {}) {
     if (sseBucket.size === 0) sseClientsByUser.delete(uid);
   }
   const stillOnline = hasActiveTabs(uid);
+  if (!stillOnline) {
+    lastActivePersistByUser.delete(uid);
+  }
   if (wasOnline && !stillOnline) {
     void recordUserLastSeen(uid, false);
   }

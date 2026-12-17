@@ -385,6 +385,9 @@ const UserSchema = new Schema(
     assignedClients: { type: [String], default: [] },
     isActive: { type: Boolean, default: true },
     lastSeenAt: { type: String, default: "" },
+    activeTodayDate: { type: String, default: "" }, // YYYY-MM-DD in Asia/Kolkata
+    activeTodaySeconds: { type: Number, default: 0 },
+    activeTotalSeconds: { type: Number, default: 0 },
   },
   { timestamps: true }
 );

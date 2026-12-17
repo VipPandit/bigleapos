@@ -3,6 +3,7 @@ import {
   BrandKnowledge,
   Client,
   Milestone,
+  Post,
   SocialAccount,
   Task,
   TeamMember,
@@ -15,6 +16,7 @@ import { formatClient } from "./clients.js";
 import { formatTask } from "./workspace.js";
 import {
   createAndPushNotifications,
+  isUserOnline,
   resolveAssigneeUser,
 } from "../services/realtime.js";
 
@@ -99,13 +101,14 @@ async function recalculateTaskLoggedHours(taskId) {
 
 pmRouter.get("/overview", async (req, res, next) => {
   try {
-    const [clientsRaw, tasksRaw, milestonesRaw, timeLogsRaw, usersRaw, teamRaw] = await Promise.all([
+    const [clientsRaw, tasksRaw, milestonesRaw, timeLogsRaw, usersRaw, teamRaw, postsRaw] = await Promise.all([
       Client.find().sort({ pilot: -1, name: 1 }).lean(),
       Task.find().sort({ createdAt: -1 }).lean(),
       Milestone.find().sort({ dueDate: 1, createdAt: -1 }).lean(),
       TimeLog.find().sort({ date: -1, createdAt: -1 }).lean(),
       User.find().sort({ createdAt: 1 }).lean(),
       TeamMember.find().sort({ createdAt: 1 }).lean(),
+      Post.find().select("id clientId status assignedUserId assignee").lean(),
     ]);
 
     const visibleClients = isAdminUser(req.user)
@@ -120,38 +123,172 @@ pmRouter.get("/overview", async (req, res, next) => {
     const timeLogs = timeLogsRaw
       .filter((l) => isAdminUser(req.user) || visibleClientIds.has(l.clientId))
       .map(formatTimeLog);
+    const visiblePosts = postsRaw.filter((p) => isAdminUser(req.user) || visibleClientIds.has(p.clientId));
 
-    const safeUsers = usersRaw.map((u) => ({
-      id: String(u._id),
-      name: u.name,
-      email: isAdminUser(req.user) ? u.email : "",
-      role: u.role,
-      jobTitle: u.jobTitle || "Team Member",
-      assignedClients: u.assignedClients || [],
-      isActive: Boolean(u.isActive),
-    }));
+    const todayIst = (() => {
+      try {
+        return new Intl.DateTimeFormat("en-CA", {
+          timeZone: "Asia/Kolkata",
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+        }).format(new Date());
+      } catch {
+        return new Date().toISOString().slice(0, 10);
+      }
+    })();
+    const weekAgoStr = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10);
+
+    const safeUsers = usersRaw.map((u) => {
+      const uid = String(u._id);
+      const online = isUserOnline(uid);
+      return {
+        id: uid,
+        name: u.name,
+        email: isAdminUser(req.user) ? u.email : "",
+        role: u.role,
+        jobTitle: u.jobTitle || "Team Member",
+        assignedClients: u.assignedClients || [],
+        isActive: Boolean(u.isActive),
+        online,
+        lastSeenAt: u.lastSeenAt || "",
+        activeTodaySeconds: u.activeTodayDate === todayIst ? Number(u.activeTodaySeconds) || 0 : 0,
+        activeTotalSeconds: Number(u.activeTotalSeconds) || 0,
+      };
+    });
+
+    const projectNameMap = new Map(clientsRaw.map((c) => [c.id, { name: c.name, color: c.color || "#4f46e5" }]));
 
     const projects = visibleClients.map((c) => {
       const projTasks = tasks.filter((t) => t.clientId === c.id);
       const doneTasks = projTasks.filter((t) => t.stage === "done" || t.status === "completed").length;
+      const inProgressTasks = projTasks.filter((t) => t.stage === "in-progress").length;
+      const reviewTasks = projTasks.filter((t) => t.stage === "review").length;
+      const todoTasks = projTasks.filter((t) => t.stage === "todo" || t.stage === "backlog").length;
       const projMilestones = milestones.filter((m) => m.clientId === c.id);
       const projHours = timeLogs
         .filter((l) => l.clientId === c.id)
         .reduce((acc, l) => acc + (Number(l.hours) || 0), 0);
+      const projPosts = visiblePosts.filter((p) => p.clientId === c.id);
+      const publishedPosts = projPosts.filter((p) => p.status === "published").length;
+      const scheduledPosts = projPosts.filter((p) => p.status === "scheduled").length;
+      const pendingApprovalPosts = projPosts.filter(
+        (p) => p.status === "client-approval" || p.status === "internal-approval"
+      ).length;
       const assignedUsers = safeUsers.filter(
         (u) => u.role === "super_admin" || u.role === "admin" || (u.assignedClients || []).includes(c.id)
       );
+      const progressPct = projTasks.length > 0 ? Math.round((doneTasks / projTasks.length) * 100) : c.progress || 0;
 
       return {
         ...formatClient(c),
         totalTasks: projTasks.length,
         doneTasks,
+        inProgressTasks,
+        reviewTasks,
+        todoTasks,
         openTasks: projTasks.length - doneTasks,
-        progressPct: projTasks.length > 0 ? Math.round((doneTasks / projTasks.length) * 100) : c.progress || 0,
+        progressPct,
+        remainingPct: Math.max(0, 100 - progressPct),
         totalMilestones: projMilestones.length,
         completedMilestones: projMilestones.filter((m) => m.status === "completed").length,
         loggedHours: Number(projHours.toFixed(2)),
-        assignedUsers: assignedUsers.map((u) => ({ id: u.id, name: u.name, role: u.role, jobTitle: u.jobTitle })),
+        totalPosts: projPosts.length,
+        publishedPosts,
+        scheduledPosts,
+        pendingApprovalPosts,
+        assignedUsers: assignedUsers.map((u) => ({
+          id: u.id,
+          name: u.name,
+          role: u.role,
+          jobTitle: u.jobTitle,
+          online: u.online,
+        })),
+      };
+    });
+
+    const matchesUser = (entity, u) => {
+      if (entity.assignedUserId && String(entity.assignedUserId) === u.id) return true;
+      if (entity.userId && String(entity.userId) === u.id) return true;
+      const uName = (u.name || "").trim().toLowerCase();
+      const first = uName.split(/\s+/)[0] || "";
+      const target = String(entity.assignee || entity.userName || "").trim().toLowerCase();
+      if (!target || !uName) return false;
+      return target === uName || (first.length >= 3 && target.startsWith(first));
+    };
+
+    const userStatsTarget = isAdminUser(req.user)
+      ? safeUsers
+      : safeUsers.filter((u) => u.id === String(req.user.id));
+
+    const userWorkStats = userStatsTarget.map((u) => {
+      const uTasks = tasks.filter((t) => matchesUser(t, u));
+      const tasksDone = uTasks.filter((t) => t.stage === "done" || t.status === "completed").length;
+      const tasksInProgress = uTasks.filter((t) => t.stage === "in-progress").length;
+      const tasksReview = uTasks.filter((t) => t.stage === "review").length;
+      const tasksOpen = uTasks.length - tasksDone;
+
+      const uLogs = timeLogs.filter((l) => matchesUser(l, u));
+      const loggedHoursTotal = uLogs.reduce((s, l) => s + (Number(l.hours) || 0), 0);
+      const loggedHoursToday = uLogs
+        .filter((l) => l.date === todayIst)
+        .reduce((s, l) => s + (Number(l.hours) || 0), 0);
+      const loggedHoursWeek = uLogs
+        .filter((l) => l.date >= weekAgoStr)
+        .reduce((s, l) => s + (Number(l.hours) || 0), 0);
+      const billableHoursTotal = uLogs
+        .filter((l) => l.billable)
+        .reduce((s, l) => s + (Number(l.hours) || 0), 0);
+
+      const uPosts = visiblePosts.filter((p) => matchesUser(p, u));
+      const postsPublished = uPosts.filter((p) => p.status === "published").length;
+
+      // Build per-project breakdown for this user
+      const byProj = new Map();
+      const touchProj = (cid) => {
+        if (!cid) return null;
+        if (!byProj.has(cid)) {
+          const meta = projectNameMap.get(cid) || { name: cid, color: "#4f46e5" };
+          byProj.set(cid, { clientId: cid, clientName: meta.name, color: meta.color, hours: 0, tasksDone: 0, tasksOpen: 0 });
+        }
+        return byProj.get(cid);
+      };
+      for (const t of uTasks) {
+        const slot = touchProj(t.clientId);
+        if (!slot) continue;
+        if (t.stage === "done" || t.status === "completed") slot.tasksDone += 1;
+        else slot.tasksOpen += 1;
+      }
+      for (const l of uLogs) {
+        const slot = touchProj(l.clientId);
+        if (!slot) continue;
+        slot.hours = Number((slot.hours + (Number(l.hours) || 0)).toFixed(2));
+      }
+
+      return {
+        id: u.id,
+        name: u.name,
+        role: u.role,
+        jobTitle: u.jobTitle,
+        online: u.online,
+        lastSeenAt: u.lastSeenAt,
+        activeTodaySeconds: u.activeTodaySeconds,
+        activeTotalSeconds: u.activeTotalSeconds,
+        loggedHoursToday: Number(loggedHoursToday.toFixed(2)),
+        loggedHoursWeek: Number(loggedHoursWeek.toFixed(2)),
+        loggedHoursTotal: Number(loggedHoursTotal.toFixed(2)),
+        billableHoursTotal: Number(billableHoursTotal.toFixed(2)),
+        logEntriesCount: uLogs.length,
+        tasksTotal: uTasks.length,
+        tasksDone,
+        tasksInProgress,
+        tasksReview,
+        tasksOpen,
+        completionPct: uTasks.length > 0 ? Math.round((tasksDone / uTasks.length) * 100) : 0,
+        postsTotal: uPosts.length,
+        postsPublished,
+        projectBreakdown: Array.from(byProj.values()),
+        recentLogs: uLogs.slice(0, 6),
       };
     });
 
@@ -171,6 +308,7 @@ pmRouter.get("/overview", async (req, res, next) => {
       milestones,
       timeLogs,
       users: safeUsers,
+      userWorkStats,
       teamMembers,
     });
   } catch (err) {

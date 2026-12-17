@@ -621,6 +621,7 @@ export const api = {
       milestones: any[];
       timeLogs: any[];
       users: any[];
+      userWorkStats?: any[];
       teamMembers: any[];
     }>("/api/pm/overview"),
   createPmProject: (body: any) =>

@@ -35,11 +35,31 @@ import {
   Plus,
   Search,
   Shield,
+  Square,
+  Play,
   Trash2,
   UserPlus,
   Users as UsersIcon,
   X,
 } from "lucide-react";
+
+function formatDurationSeconds(sec = 0): string {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  if (s < 60) return `${s}s`;
+  const mins = Math.floor(s / 60);
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  if (hrs === 0) return `${mins}m`;
+  return `${hrs}h ${remMins}m`;
+}
+
+function formatTimerClock(ms = 0): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  return `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
 
 type PmTab = "overview" | "projects" | "board" | "list" | "milestones" | "timesheets" | "chat" | "team";
 
@@ -89,7 +109,25 @@ export function ProjectManagement({
   const [milestones, setMilestones] = useState<any[]>([]);
   const [timeLogs, setTimeLogs] = useState<any[]>([]);
   const [users, setUsers] = useState<any[]>([]);
+  const [userWorkStats, setUserWorkStats] = useState<any[]>([]);
   const [teamMembers, setTeamMembers] = useState<any[]>([]);
+  const [workPeriod, setWorkPeriod] = useState<"today" | "week" | "all">("all");
+  const [timesheetUserFilter, setTimesheetUserFilter] = useState<string>("all");
+  const [inspectingUser, setInspectingUser] = useState<any | null>(null);
+  const [activeTimer, setActiveTimer] = useState<{
+    clientId: string;
+    taskId: string;
+    note: string;
+    startedAt: number;
+  } | null>(() => {
+    try {
+      const raw = localStorage.getItem("bigleap_active_work_timer");
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [timerNowMs, setTimerNowMs] = useState(() => Date.now());
 
   const [selectedProjectId, setSelectedProjectId] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -200,6 +238,7 @@ export function ProjectManagement({
       setMilestones(res.milestones || []);
       setTimeLogs(res.timeLogs || []);
       setUsers(res.users || []);
+      setUserWorkStats(res.userWorkStats || []);
       setTeamMembers(res.teamMembers || []);
       setTimeForm((prev) => ({
         ...prev,
@@ -273,6 +312,54 @@ export function ProjectManagement({
       return true;
     });
   }, [projects, selectedProjectId, searchQuery]);
+
+  useEffect(() => {
+    if (!activeTimer) return;
+    const id = window.setInterval(() => setTimerNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [activeTimer]);
+
+  function startWorkTimer(clientId?: string, taskId = "", note = "") {
+    const cid = clientId || (selectedProjectId !== "all" ? selectedProjectId : projects[0]?.id || "");
+    if (!cid) {
+      showToast("Pehle ek Project select karein timer start karne ke liye.", "err");
+      return;
+    }
+    const next = { clientId: cid, taskId, note, startedAt: Date.now() };
+    setActiveTimer(next);
+    setTimerNowMs(Date.now());
+    try {
+      localStorage.setItem("bigleap_active_work_timer", JSON.stringify(next));
+    } catch {}
+    showToast("Live work timer started!");
+  }
+
+  async function stopAndLogWorkTimer() {
+    if (!activeTimer) return;
+    const elapsedMs = Math.max(60000, Date.now() - activeTimer.startedAt);
+    const hours = Number((elapsedMs / 3600000).toFixed(2));
+    setSaving(true);
+    try {
+      await api.createPmTimeLog({
+        clientId: activeTimer.clientId,
+        taskId: activeTimer.taskId || "",
+        hours: Math.max(0.05, hours),
+        date: new Date().toISOString().slice(0, 10),
+        note: activeTimer.note || `Live timer session (${formatTimerClock(Date.now() - activeTimer.startedAt)})`,
+        billable: true,
+      });
+      setActiveTimer(null);
+      try {
+        localStorage.removeItem("bigleap_active_work_timer");
+      } catch {}
+      showToast(`Logged ${Math.max(0.05, hours)}h cleanly to timesheet!`);
+      await loadPmData();
+    } catch (err: any) {
+      showToast(err?.message || "Could not log timer hours", "err");
+    } finally {
+      setSaving(false);
+    }
+  }
 
   const totalHoursLogged = useMemo(
     () => Number(filteredTimeLogs.reduce((s, l) => s + (Number(l.hours) || 0), 0).toFixed(1)),
@@ -795,6 +882,30 @@ export function ProjectManagement({
               )}
             </div>
 
+            {activeTimer ? (
+              <button
+                type="button"
+                onClick={() => void stopAndLogWorkTimer()}
+                disabled={saving}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-xs"
+                title="Stop & Log Live Work Time"
+              >
+                <Square className="h-3 w-3 fill-current" />
+                <span className="font-mono">{formatTimerClock(timerNowMs - activeTimer.startedAt)}</span>
+                <span className="hidden sm:inline">Stop & Log</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => startWorkTimer()}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold"
+                title="Start Live Work Timer"
+              >
+                <Play className="h-3.5 w-3.5 fill-current" />
+                <span className="hidden xl:inline">Start Timer</span>
+              </button>
+            )}
+
             <Button size="sm" icon={Plus} onClick={() => openCreateTask("todo")}>
               New Task
             </Button>
@@ -869,8 +980,99 @@ export function ProjectManagement({
           ) : (
             <>
               {/* OVERVIEW TAB */}
-              {tab === "overview" && (
+              {tab === "overview" && (() => {
+                const ovTotalTasks = filteredTasks.length;
+                const ovDoneTasks = filteredTasks.filter((t) => t.stage === "done" || t.status === "completed").length;
+                const ovInProgress = filteredTasks.filter((t) => t.stage === "in-progress").length;
+                const ovReview = filteredTasks.filter((t) => t.stage === "review").length;
+                const ovRemaining = Math.max(0, ovTotalTasks - ovDoneTasks);
+                const ovTodo = Math.max(0, ovRemaining - ovInProgress - ovReview);
+                const ovDonePct = ovTotalTasks > 0 ? Math.round((ovDoneTasks / ovTotalTasks) * 100) : 0;
+                const ovRemPct = Math.max(0, 100 - ovDonePct);
+                const ovTotalPosts = filteredProjects.reduce((s, p) => s + (Number(p.totalPosts) || 0), 0);
+                const ovPublishedPosts = filteredProjects.reduce((s, p) => s + (Number(p.publishedPosts) || 0), 0);
+                const ovTeamActiveTodaySec = userWorkStats.reduce((s, u) => s + (Number(u.activeTodaySeconds) || 0), 0);
+                const ovOnlineCount = userWorkStats.filter((u) => u.online).length;
+
+                return (
                 <div className="space-y-5">
+                  {/* EXECUTIVE OVERALL PORTFOLIO PROGRESS HERO */}
+                  <Card className="p-5 bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white border-indigo-900/60">
+                    <div className="flex flex-wrap items-center justify-between gap-4">
+                      <div>
+                        <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                          Overall Portfolio & Project Health
+                        </div>
+                        <h2 className="text-xl font-extrabold mt-0.5">
+                          {ovDonePct}% Kaam Complete • {ovRemPct}% Baaki Hai
+                        </h2>
+                        <p className="text-xs text-slate-300 mt-0.5">
+                          {filteredProjects.length} Projects • {ovDoneTasks} Completed • {ovInProgress} In Progress •{" "}
+                          {ovReview} In Review • {ovTodo} To-Do / Backlog
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3 text-xs">
+                        <div className="px-3 py-2 rounded-xl bg-white/10 border border-white/10">
+                          <div className="text-[10px] text-slate-300 uppercase font-bold">Team Active Today</div>
+                          <div className="text-sm font-extrabold text-emerald-300">
+                            {formatDurationSeconds(ovTeamActiveTodaySec)} ({ovOnlineCount} online)
+                          </div>
+                        </div>
+                        <div className="px-3 py-2 rounded-xl bg-white/10 border border-white/10">
+                          <div className="text-[10px] text-slate-300 uppercase font-bold">Logged Hours</div>
+                          <div className="text-sm font-extrabold text-violet-200">
+                            {totalHoursLogged}h ({filteredTimeLogs.length} logs)
+                          </div>
+                        </div>
+                        <div className="px-3 py-2 rounded-xl bg-white/10 border border-white/10">
+                          <div className="text-[10px] text-slate-300 uppercase font-bold">Social Posts</div>
+                          <div className="text-sm font-extrabold text-sky-300">
+                            {ovPublishedPosts} / {ovTotalPosts} published
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Multi-Stage Visual Progress Bar */}
+                    <div className="mt-4 space-y-2">
+                      <div className="w-full h-3.5 rounded-full bg-white/10 overflow-hidden flex">
+                        {ovTotalTasks > 0 ? (
+                          <>
+                            <div
+                              className="h-full bg-emerald-500 transition-all"
+                              style={{ width: `${(ovDoneTasks / ovTotalTasks) * 100}%` }}
+                              title={`Done: ${ovDoneTasks}`}
+                            />
+                            <div
+                              className="h-full bg-amber-400 transition-all"
+                              style={{ width: `${(ovInProgress / ovTotalTasks) * 100}%` }}
+                              title={`In Progress: ${ovInProgress}`}
+                            />
+                            <div
+                              className="h-full bg-violet-400 transition-all"
+                              style={{ width: `${(ovReview / ovTotalTasks) * 100}%` }}
+                              title={`In Review: ${ovReview}`}
+                            />
+                          </>
+                        ) : null}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-300">
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" /> Done ({ovDoneTasks})
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="h-2.5 w-2.5 rounded-full bg-amber-400" /> In Progress ({ovInProgress})
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="h-2.5 w-2.5 rounded-full bg-violet-400" /> In Review ({ovReview})
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="h-2.5 w-2.5 rounded-full bg-slate-500" /> To-Do / Backlog ({ovTodo})
+                        </span>
+                      </div>
+                    </div>
+                  </Card>
+
                   <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
                     <Card className="p-4">
                       <div className="text-[11px] font-bold uppercase text-slate-400">Synced Projects</div>
@@ -878,21 +1080,17 @@ export function ProjectManagement({
                       <div className="text-[11px] text-emerald-600 mt-0.5">Live from Main App + PM</div>
                     </Card>
                     <Card className="p-4">
-                      <div className="text-[11px] font-bold uppercase text-slate-400">Open Tasks</div>
-                      <div className="text-2xl font-bold text-amber-600 mt-1">
-                        {filteredTasks.filter((t) => t.stage !== "done").length}
-                      </div>
+                      <div className="text-[11px] font-bold uppercase text-slate-400">Baaki Kaam (Open)</div>
+                      <div className="text-2xl font-bold text-amber-600 mt-1">{ovRemaining}</div>
                       <div className="text-[11px] text-slate-500 mt-0.5">
-                        {filteredTasks.filter((t) => t.stage === "in-progress").length} In Progress
+                        {ovInProgress} In Progress • {ovReview} Review
                       </div>
                     </Card>
                     <Card className="p-4">
-                      <div className="text-[11px] font-bold uppercase text-slate-400">Completed Tasks</div>
-                      <div className="text-2xl font-bold text-emerald-600 mt-1">
-                        {filteredTasks.filter((t) => t.stage === "done").length}
-                      </div>
+                      <div className="text-[11px] font-bold uppercase text-slate-400">Hua Kaam (Done)</div>
+                      <div className="text-2xl font-bold text-emerald-600 mt-1">{ovDoneTasks}</div>
                       <div className="text-[11px] text-slate-500 mt-0.5">
-                        of {filteredTasks.length} total tasks
+                        {ovDonePct}% of {ovTotalTasks} tasks
                       </div>
                     </Card>
                     <Card className="p-4">
@@ -909,12 +1107,154 @@ export function ProjectManagement({
                     </Card>
                   </div>
 
+                  {/* ADMIN / TEAM TIME & WORK TRACKER — KISNE KITNA KAAM KIYA */}
+                  <Card>
+                    <CardHeader
+                      title={
+                        isAdmin
+                          ? `Team Time & Work Report — Kisne Kitna Kaam Kiya (${userWorkStats.length} Users)`
+                          : "My Time & Work Summary"
+                      }
+                      subtitle="Har user ka live active app time, logged hours, kitne tasks complete hue aur kitne baaki hain"
+                      action={
+                        <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px]">
+                          {(
+                            [
+                              { id: "today", label: "Today" },
+                              { id: "week", label: "This Week" },
+                              { id: "all", label: "All Time" },
+                            ] as const
+                          ).map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => setWorkPeriod(opt.id)}
+                              className={`px-2.5 py-1 rounded-md font-bold transition-colors ${
+                                workPeriod === opt.id
+                                  ? "bg-indigo-600 text-white shadow-xs"
+                                  : "text-slate-600 hover:text-slate-900"
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      }
+                    />
+                    <div className="p-4 space-y-3">
+                      {userWorkStats.length === 0 ? (
+                        <div className="text-xs text-slate-400 text-center py-6">No user stats available yet.</div>
+                      ) : (
+                        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+                          {userWorkStats.map((u) => {
+                            const loggedDisplay =
+                              workPeriod === "today"
+                                ? u.loggedHoursToday
+                                : workPeriod === "week"
+                                ? u.loggedHoursWeek
+                                : u.loggedHoursTotal;
+                            const activeDisplay =
+                              workPeriod === "today"
+                                ? formatDurationSeconds(u.activeTodaySeconds)
+                                : formatDurationSeconds(u.activeTotalSeconds);
+                            return (
+                              <div
+                                key={u.id}
+                                className="p-3.5 rounded-xl border border-slate-200 hover:border-indigo-300 bg-white space-y-2.5 transition-colors text-xs"
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <div className="relative h-9 w-9 rounded-full bg-gradient-to-br from-indigo-600 to-violet-600 text-white font-bold flex items-center justify-center shrink-0">
+                                      {u.name.slice(0, 2).toUpperCase()}
+                                      <span
+                                        className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-white ${
+                                          u.online ? "bg-emerald-500" : "bg-slate-400"
+                                        }`}
+                                      />
+                                    </div>
+                                    <div className="min-w-0">
+                                      <div className="font-bold text-slate-900 truncate flex items-center gap-1.5">
+                                        <span className="truncate">{u.name}</span>
+                                        <span
+                                          className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                                            u.online
+                                              ? "bg-emerald-100 text-emerald-700"
+                                              : "bg-slate-100 text-slate-500"
+                                          }`}
+                                        >
+                                          {u.online ? "Online" : "Offline"}
+                                        </span>
+                                      </div>
+                                      <div className="text-[11px] text-slate-500 truncate">{u.jobTitle}</div>
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => setInspectingUser(u)}
+                                    className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[11px] font-bold shrink-0"
+                                  >
+                                    Details
+                                  </button>
+                                </div>
+
+                                <div className="grid grid-cols-3 gap-2 text-center bg-slate-50 rounded-lg p-2 border border-slate-100">
+                                  <div>
+                                    <div className="font-extrabold text-indigo-700">{activeDisplay}</div>
+                                    <div className="text-[10px] text-slate-500">
+                                      {workPeriod === "today" ? "Active Today" : "Total Active"}
+                                    </div>
+                                  </div>
+                                  <div>
+                                    <div className="font-extrabold text-violet-700">{loggedDisplay}h</div>
+                                    <div className="text-[10px] text-slate-500">Logged Work</div>
+                                  </div>
+                                  <div>
+                                    <div className="font-extrabold text-emerald-700">
+                                      {u.tasksDone}/{u.tasksTotal}
+                                    </div>
+                                    <div className="text-[10px] text-slate-500">Tasks Done</div>
+                                  </div>
+                                </div>
+
+                                <div className="space-y-1">
+                                  <div className="flex items-center justify-between text-[11px]">
+                                    <span className="text-slate-600">
+                                      <b className="text-emerald-700">{u.tasksDone} done</b> •{" "}
+                                      <b className="text-amber-700">{u.tasksOpen} remaining</b>
+                                      {u.tasksInProgress > 0 ? ` (${u.tasksInProgress} active)` : ""}
+                                    </span>
+                                    <span className="font-bold text-slate-800">{u.completionPct}%</span>
+                                  </div>
+                                  <ProgressBar value={u.completionPct || 0} color="#10b981" height={5} />
+                                </div>
+
+                                {Array.isArray(u.projectBreakdown) && u.projectBreakdown.length > 0 && (
+                                  <div className="flex flex-wrap gap-1 pt-0.5">
+                                    {u.projectBreakdown.slice(0, 3).map((pb: any) => (
+                                      <span
+                                        key={pb.clientId}
+                                        className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[10px] font-medium"
+                                      >
+                                        {pb.clientName}: {pb.tasksDone}✓ / {pb.tasksOpen} open
+                                        {pb.hours > 0 ? ` • ${pb.hours}h` : ""}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </Card>
+
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
                     {/* Synced Projects Health */}
                     <Card className="lg:col-span-7">
                       <CardHeader
-                        title="Active Projects Health"
-                        subtitle="Yahan main Social Media app ke saare projects + naye PM projects automatic dikhte hain"
+                        title="Projects Progress Breakdown (Kitna Hua vs Kitna Reh Gaya)"
+                        subtitle="Har project ke tasks, stages, milestones, posts aur logged hours"
                         action={
                           isAdmin && (
                             <Button size="sm" icon={Plus} onClick={openNewProjectModal}>
@@ -929,10 +1269,14 @@ export function ProjectManagement({
                         ) : (
                           filteredProjects.map((p) => {
                             const st = PM_STATUS_BADGE[p.pmStatus || "active"] || PM_STATUS_BADGE.active;
+                            const pTot = Number(p.totalTasks) || 0;
+                            const pDone = Number(p.doneTasks) || 0;
+                            const pInProg = Number(p.inProgressTasks) || 0;
+                            const pRev = Number(p.reviewTasks) || 0;
                             return (
                               <div
                                 key={p.id}
-                                className="p-3.5 rounded-xl border border-slate-200 hover:border-emerald-300 bg-white space-y-2 transition-colors"
+                                className="p-3.5 rounded-xl border border-slate-200 hover:border-emerald-300 bg-white space-y-2.5 transition-colors"
                               >
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <div className="flex items-center gap-2.5 min-w-0">
@@ -961,11 +1305,18 @@ export function ProjectManagement({
                                         {p.name}
                                       </button>
                                       <div className="text-[11px] text-slate-500">
-                                        {p.industry} • Lead: {p.pmLead || "Unassigned"} • {p.doneTasks}/{p.totalTasks} tasks • {p.loggedHours}h logged
+                                        {p.industry} • Lead: {p.pmLead || "Unassigned"} •{" "}
+                                        <b className="text-emerald-700">{pDone} hua</b> /{" "}
+                                        <b className="text-amber-700">{p.openTasks} baaki</b> •{" "}
+                                        <b>{p.loggedHours}h</b> logged
+                                        {Number(p.totalPosts) > 0
+                                          ? ` • Posts: ${p.publishedPosts}/${p.totalPosts}`
+                                          : ""}
                                       </div>
                                     </div>
                                   </div>
                                   <div className="flex items-center gap-1.5">
+                                    <span className="text-xs font-extrabold text-slate-800">{p.progressPct || 0}%</span>
                                     <Badge color={st.color}>{st.label}</Badge>
                                     <button
                                       onClick={() => openEditProjectModal(p)}
@@ -976,7 +1327,32 @@ export function ProjectManagement({
                                     </button>
                                   </div>
                                 </div>
-                                <ProgressBar value={p.progressPct || 0} color={p.color || "#10b981"} height={6} />
+                                <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden flex">
+                                  {pTot > 0 ? (
+                                    <>
+                                      <div
+                                        className="h-full bg-emerald-500"
+                                        style={{ width: `${(pDone / pTot) * 100}%` }}
+                                        title={`Done: ${pDone}`}
+                                      />
+                                      <div
+                                        className="h-full bg-amber-400"
+                                        style={{ width: `${(pInProg / pTot) * 100}%` }}
+                                        title={`In Progress: ${pInProg}`}
+                                      />
+                                      <div
+                                        className="h-full bg-violet-400"
+                                        style={{ width: `${(pRev / pTot) * 100}%` }}
+                                        title={`In Review: ${pRev}`}
+                                      />
+                                    </>
+                                  ) : (
+                                    <div
+                                      className="h-full bg-emerald-500"
+                                      style={{ width: `${p.progressPct || 0}%` }}
+                                    />
+                                  )}
+                                </div>
                               </div>
                             );
                           })
@@ -984,11 +1360,11 @@ export function ProjectManagement({
                       </div>
                     </Card>
 
-                    {/* Team Workload & Urgent Queue */}
+                    {/* Team Urgent Queue */}
                     <Card className="lg:col-span-5">
                       <CardHeader
-                        title="Team Workload & Urgent Tasks"
-                        subtitle="Per-user task load across projects"
+                        title="Urgent & Pending Priority Queue"
+                        subtitle="High-priority baaki tasks"
                         action={
                           isAdmin && (
                             <Button size="sm" variant="secondary" icon={UserPlus} onClick={() => setTab("team")}>
@@ -997,40 +1373,14 @@ export function ProjectManagement({
                           )
                         }
                       />
-                      <div className="p-4 space-y-4 text-xs">
-                        <div className="space-y-2">
-                          {assigneeOptions.slice(0, 6).map((name) => {
-                            const openCount = filteredTasks.filter((t) => t.assignee === name && t.stage !== "done").length;
-                            const doneCount = filteredTasks.filter((t) => t.assignee === name && t.stage === "done").length;
-                            const hrs = filteredTimeLogs
-                              .filter((l) => l.userName === name)
-                              .reduce((s, l) => s + (Number(l.hours) || 0), 0);
-                            return (
-                              <div key={name} className="p-2.5 rounded-lg bg-slate-50 border border-slate-100 space-y-1">
-                                <div className="flex items-center justify-between font-semibold text-slate-800">
-                                  <span>{name}</span>
-                                  <span className="text-[11px] text-slate-500">
-                                    {openCount} open • {doneCount} done • {hrs.toFixed(1)}h
-                                  </span>
-                                </div>
-                                <ProgressBar
-                                  value={openCount + doneCount > 0 ? Math.round((doneCount / (openCount + doneCount)) * 100) : 0}
-                                  color="#10b981"
-                                  height={4}
-                                />
-                              </div>
-                            );
-                          })}
-                        </div>
-
-                        <div className="pt-2 border-t border-slate-100 space-y-2">
-                          <div className="font-bold text-slate-700 uppercase text-[11px] flex items-center gap-1.5">
-                            <AlertCircle className="h-3.5 w-3.5 text-red-500" />
-                            High / Urgent Open Tasks
-                          </div>
-                          {filteredTasks
+                      <div className="p-4 space-y-2.5 text-xs">
+                        {filteredTasks.filter((t) => t.stage !== "done" && ["urgent", "high"].includes(t.priority))
+                          .length === 0 ? (
+                          <div className="text-center py-8 text-slate-400">Koi urgent pending task nahi hai!</div>
+                        ) : (
+                          filteredTasks
                             .filter((t) => t.stage !== "done" && ["urgent", "high"].includes(t.priority))
-                            .slice(0, 4)
+                            .slice(0, 7)
                             .map((t) => (
                               <div
                                 key={t.id}
@@ -1039,19 +1389,22 @@ export function ProjectManagement({
                               >
                                 <div className="min-w-0">
                                   <div className="font-semibold text-slate-900 truncate">{t.title}</div>
-                                  <div className="text-[11px] text-slate-500">{t.client} • {t.assignee} • Due {t.due || "TBD"}</div>
+                                  <div className="text-[11px] text-slate-500">
+                                    {t.client} • {t.assignee} • Due {t.due || "TBD"}
+                                  </div>
                                 </div>
                                 <Badge color={PRIORITY_BADGE[t.priority]?.color || "amber"}>
                                   {PRIORITY_BADGE[t.priority]?.label || t.priority}
                                 </Badge>
                               </div>
-                            ))}
-                        </div>
+                            ))
+                        )}
                       </div>
                     </Card>
                   </div>
                 </div>
-              )}
+                );
+              })()}
 
               {/* ALL PROJECTS TAB */}
               {tab === "projects" && (
@@ -1592,37 +1945,85 @@ export function ProjectManagement({
 
                   <Card className="lg:col-span-8">
                     <CardHeader
-                      title={`Timesheet History (${totalHoursLogged}h Total)`}
-                      subtitle="Hours logged per project, task & team member"
+                      title={`Timesheet & User Work Hours (${totalHoursLogged}h Total)`}
+                      subtitle="Har user ke logged hours aur project-wise kaam dekhein"
+                      action={
+                        <select
+                          value={timesheetUserFilter}
+                          onChange={(e) => setTimesheetUserFilter(e.target.value)}
+                          className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-slate-50 font-semibold text-slate-700"
+                        >
+                          <option value="all">All Users</option>
+                          {users.map((u) => (
+                            <option key={u.id} value={u.name}>
+                              {u.name}
+                            </option>
+                          ))}
+                        </select>
+                      }
                     />
-                    <div className="p-4 space-y-2">
-                      {filteredTimeLogs.length === 0 ? (
+                    <div className="p-4 space-y-3">
+                      {userWorkStats.length > 0 && (
+                        <div className="flex flex-wrap gap-2 pb-2 border-b border-slate-100">
+                          {userWorkStats.map((u) => (
+                            <button
+                              key={u.id}
+                              type="button"
+                              onClick={() =>
+                                setTimesheetUserFilter((prev) => (prev === u.name ? "all" : u.name))
+                              }
+                              className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1.5 ${
+                                timesheetUserFilter === u.name
+                                  ? "bg-indigo-600 border-indigo-600 text-white"
+                                  : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
+                              }`}
+                            >
+                              <span>{u.name}</span>
+                              <span className="opacity-80">
+                                {u.loggedHoursTotal}h • {formatDurationSeconds(u.activeTodaySeconds)} active
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      {filteredTimeLogs.filter(
+                        (l) => timesheetUserFilter === "all" || l.userName === timesheetUserFilter
+                      ).length === 0 ? (
                         <div className="text-center py-8 text-xs text-slate-400">No hours logged yet.</div>
                       ) : (
-                        filteredTimeLogs.map((l) => (
-                          <div key={l.id} className="p-3 rounded-xl border border-slate-200 flex items-center justify-between gap-3 text-xs">
-                            <div className="min-w-0">
-                              <div className="font-bold text-slate-900">
-                                {l.userName} • <span className="text-emerald-700">{l.hours}h</span> • {l.clientName}
+                        filteredTimeLogs
+                          .filter((l) => timesheetUserFilter === "all" || l.userName === timesheetUserFilter)
+                          .map((l) => (
+                            <div
+                              key={l.id}
+                              className="p-3 rounded-xl border border-slate-200 flex items-center justify-between gap-3 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-bold text-slate-900">
+                                  {l.userName} • <span className="text-emerald-700">{l.hours}h</span> • {l.clientName}
+                                </div>
+                                <div className="text-[11px] text-slate-500 truncate">
+                                  {l.taskTitle ? `Task: ${l.taskTitle} • ` : ""}
+                                  {l.note || "Work logged"} • {l.date}
+                                </div>
                               </div>
-                              <div className="text-[11px] text-slate-500 truncate">
-                                {l.taskTitle ? `Task: ${l.taskTitle} • ` : ""}{l.note || "Work logged"} • {l.date}
+                              <div className="flex items-center gap-2 shrink-0">
+                                <Badge color={l.billable ? "green" : "slate"}>
+                                  {l.billable ? "Billable" : "Internal"}
+                                </Badge>
+                                <button
+                                  onClick={async () => {
+                                    await api.deletePmTimeLog(l.id);
+                                    await loadPmData();
+                                  }}
+                                  className="p-1 text-slate-400 hover:text-red-600"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
                               </div>
                             </div>
-                            <div className="flex items-center gap-2 shrink-0">
-                              <Badge color={l.billable ? "green" : "slate"}>{l.billable ? "Billable" : "Internal"}</Badge>
-                              <button
-                                onClick={async () => {
-                                  await api.deletePmTimeLog(l.id);
-                                  await loadPmData();
-                                }}
-                                className="p-1 text-slate-400 hover:text-red-600"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          </div>
-                        ))
+                          ))
                       )}
                     </div>
                   </Card>
@@ -2399,6 +2800,109 @@ export function ProjectManagement({
               </div>
             </form>
           </Card>
+        </div>
+      )}
+
+      {inspectingUser && (
+        <div
+          className="fixed inset-0 z-[75] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setInspectingUser(null)}
+        >
+          <div className="w-full max-w-2xl" onClick={(e) => e.stopPropagation()}>
+          <Card
+            className="w-full overflow-hidden max-h-[88vh] flex flex-col"
+          >
+            <CardHeader
+              title={`${inspectingUser.name} — Detailed Work & Time Breakdown`}
+              subtitle={`${inspectingUser.jobTitle} • ${inspectingUser.online ? "Online Now" : "Offline"}`}
+              action={
+                <button
+                  type="button"
+                  onClick={() => setInspectingUser(null)}
+                  className="p-1 text-slate-400 hover:text-slate-700"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              }
+            />
+            <div className="p-5 overflow-y-auto space-y-4 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+                <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-100">
+                  <div className="font-extrabold text-base text-indigo-700">
+                    {formatDurationSeconds(inspectingUser.activeTodaySeconds)}
+                  </div>
+                  <div className="text-[10px] text-slate-500 font-semibold uppercase">Active Today</div>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="font-extrabold text-base text-slate-800">
+                    {formatDurationSeconds(inspectingUser.activeTotalSeconds)}
+                  </div>
+                  <div className="text-[10px] text-slate-500 font-semibold uppercase">Total Active</div>
+                </div>
+                <div className="p-3 rounded-xl bg-violet-50 border border-violet-100">
+                  <div className="font-extrabold text-base text-violet-700">
+                    {inspectingUser.loggedHoursTotal}h
+                  </div>
+                  <div className="text-[10px] text-slate-500 font-semibold uppercase">Logged Hours</div>
+                </div>
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-100">
+                  <div className="font-extrabold text-base text-emerald-700">
+                    {inspectingUser.tasksDone} / {inspectingUser.tasksTotal}
+                  </div>
+                  <div className="text-[10px] text-slate-500 font-semibold uppercase">
+                    Done ({inspectingUser.completionPct}%)
+                  </div>
+                </div>
+              </div>
+
+              {Array.isArray(inspectingUser.projectBreakdown) && inspectingUser.projectBreakdown.length > 0 && (
+                <div className="space-y-2">
+                  <div className="font-bold uppercase text-[11px] text-slate-500">Project-Wise Kaam</div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {inspectingUser.projectBreakdown.map((pb: any) => (
+                      <div
+                        key={pb.clientId}
+                        className="p-2.5 rounded-lg border border-slate-200 bg-white flex items-center justify-between"
+                      >
+                        <span className="font-bold text-slate-800 truncate">{pb.clientName}</span>
+                        <span className="text-[11px] text-slate-600 shrink-0">
+                          <b className="text-emerald-700">{pb.tasksDone} done</b> •{" "}
+                          <b className="text-amber-700">{pb.tasksOpen} open</b> • <b>{pb.hours}h</b>
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <div className="font-bold uppercase text-[11px] text-slate-500">Recent Work Logs</div>
+                {Array.isArray(inspectingUser.recentLogs) && inspectingUser.recentLogs.length > 0 ? (
+                  <div className="space-y-1.5">
+                    {inspectingUser.recentLogs.map((l: any) => (
+                      <div
+                        key={l.id}
+                        className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-900 truncate">
+                            {l.clientName} {l.taskTitle ? `— ${l.taskTitle}` : ""}
+                          </div>
+                          <div className="text-[11px] text-slate-500 truncate">
+                            {l.note || "Work logged"} • {l.date}
+                          </div>
+                        </div>
+                        <Badge color="green">{l.hours}h</Badge>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="text-slate-400 py-2">Abhi tak koi manual/timer timesheet log nahi hai.</div>
+                )}
+              </div>
+            </div>
+          </Card>
+          </div>
         </div>
       )}
 
