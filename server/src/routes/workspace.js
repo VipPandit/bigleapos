@@ -58,6 +58,7 @@ import {
   getLastMigrationStatus,
   getMongoStorageBreakdown,
 } from "../services/cloudinaryStorage.js";
+import { resolveSmtpConfig, sendSmtpTestEmail } from "../services/notifications.js";
 
 export const workspaceRouter = Router();
 
@@ -917,7 +918,10 @@ workspaceRouter.get("/settings", requireAdmin, async (_req, res, next) => {
     const agencyConfig = agencyRow ? decryptJson(agencyRow.valueEncrypted) : {};
     const rawKeys = keysRow ? decryptJson(keysRow.valueEncrypted) : {};
 
-    const cloudinaryCfg = await getCloudinaryConfig();
+    const [cloudinaryCfg, smtpCfg] = await Promise.all([
+      getCloudinaryConfig(),
+      resolveSmtpConfig(),
+    ]);
     res.json({
       agencyConfig,
       apiKeysMasked: maskCredentialsObject(rawKeys),
@@ -926,7 +930,7 @@ workspaceRouter.get("/settings", requireAdmin, async (_req, res, next) => {
         claude: Boolean(rawKeys.anthropicApiKey),
         grok: Boolean(rawKeys.xaiGrokApiKey),
         whatsapp: Boolean(rawKeys.whatsappToken && rawKeys.whatsappPhoneId),
-        smtp: Boolean(rawKeys.smtpHost && rawKeys.smtpUser),
+        smtp: Boolean(smtpCfg.configured),
         cloudinary: Boolean(cloudinaryCfg.configured),
       },
     });
@@ -975,6 +979,16 @@ workspaceRouter.put("/settings/keys", requireAdmin, async (req, res, next) => {
     }
 
     res.json({ ok: true, apiKeysMasked: maskCredentialsObject(nextKeys), migrationStarted });
+  } catch (err) {
+    next(err);
+  }
+});
+
+workspaceRouter.post("/settings/test-smtp", requireAdmin, async (req, res, next) => {
+  try {
+    const toEmail = String(req.body?.toEmail || req.user?.email || "").trim();
+    const result = await sendSmtpTestEmail({ toEmail });
+    res.json(result);
   } catch (err) {
     next(err);
   }

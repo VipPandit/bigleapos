@@ -1,8 +1,35 @@
+import crypto from "node:crypto";
 import { Router } from "express";
-import { Session, TeamMember, User } from "../models/index.js";
+import { AuditLog, Session, TeamMember, User } from "../models/index.js";
 import { hashPassword, verifyPassword, generateSessionToken } from "../utils/auth.js";
 import { formatUser, requireAuth, requireAdmin } from "../middleware/auth.js";
 import { disconnectUserPresence } from "../services/realtime.js";
+import { sendPasswordResetEmail } from "../services/notifications.js";
+
+const RESET_COOLDOWN_MS = 60 * 1000;
+const resetCooldownByEmail = new Map();
+
+function generateReadablePassword(length = 10) {
+  const upper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+  const lower = "abcdefghijkmnpqrstuvwxyz";
+  const digits = "23456789";
+  const symbols = "@#$%&*";
+  const all = upper + lower + digits + symbols;
+  const chars = [
+    upper[crypto.randomInt(upper.length)],
+    lower[crypto.randomInt(lower.length)],
+    digits[crypto.randomInt(digits.length)],
+    symbols[crypto.randomInt(symbols.length)],
+  ];
+  while (chars.length < length) {
+    chars.push(all[crypto.randomInt(all.length)]);
+  }
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  return chars.join("");
+}
 
 export const authRouter = Router();
 export const usersRouter = Router();
@@ -149,6 +176,82 @@ authRouter.post("/change-password", requireAuth, async (req, res, next) => {
     }).catch(() => {});
 
     res.json({ ok: true, message: "Password updated successfully" });
+  } catch (err) {
+    next(err);
+  }
+});
+
+authRouter.post("/forgot-password", async (req, res, next) => {
+  try {
+    const { email = "", portal = "" } = req.body || {};
+    const cleanEmail = String(email || "").trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes("@")) {
+      return res.status(400).json({ error: "Please enter a valid registered email address." });
+    }
+
+    const lastSentAt = resetCooldownByEmail.get(cleanEmail) || 0;
+    const elapsedMs = Date.now() - lastSentAt;
+    if (elapsedMs < RESET_COOLDOWN_MS) {
+      const waitSec = Math.ceil((RESET_COOLDOWN_MS - elapsedMs) / 1000);
+      return res.status(429).json({
+        error: `Please wait ${waitSec}s before requesting another password reset email.`,
+      });
+    }
+
+    const user = await User.findOne({ email: cleanEmail });
+    if (!user) {
+      return res.status(404).json({ error: "No account is registered with this email address." });
+    }
+    if (!user.isActive) {
+      return res.status(403).json({ error: "This account is disabled. Please contact your Super Admin." });
+    }
+
+    if (portal === "admin" && user.role === "user") {
+      return res.status(403).json({
+        error: "This is a Team User account. Please reset your password from the User Login page (/login).",
+      });
+    }
+    if (portal === "user" && user.role !== "user") {
+      return res.status(403).json({
+        error: "Admin / Super Admin accounts must reset their password from the Admin Login page (/admin/login).",
+      });
+    }
+
+    const newPassword = generateReadablePassword(10);
+    const origin =
+      String(process.env.PUBLIC_APP_URL || process.env.RENDER_EXTERNAL_URL || req.get("origin") || "")
+        .trim()
+        .replace(/\/+$/, "");
+    const loginPath = user.role === "user" ? "/login" : "/admin/login";
+    const loginUrl = origin ? `${origin}${loginPath}` : "";
+
+    // Send email BEFORE saving password hash so failed SMTP never locks out existing password.
+    await sendPasswordResetEmail({
+      toEmail: user.email,
+      name: user.name,
+      role: user.role,
+      newPassword,
+      loginUrl,
+    });
+
+    user.passwordHash = hashPassword(newPassword);
+    await user.save();
+    await Session.deleteMany({ userId: String(user._id) }).catch(() => {});
+    resetCooldownByEmail.set(cleanEmail, Date.now());
+
+    await AuditLog.create({
+      userId: String(user._id),
+      userName: user.name,
+      action: "password_reset_emailed",
+      entityType: "user",
+      entityId: String(user._id),
+      details: `Sent new temporary login password to ${user.email}`,
+    }).catch(() => {});
+
+    res.json({
+      ok: true,
+      message: `A new temporary password has been sent to ${user.email}. Check your inbox (and spam folder) and sign in below.`,
+    });
   } catch (err) {
     next(err);
   }

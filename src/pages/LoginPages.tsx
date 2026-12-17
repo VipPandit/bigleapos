@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api, setAuthToken } from "../lib/api";
-import { Shield, Users, Zap, ArrowRight, Lock, Mail } from "lucide-react";
+import { Shield, Users, Zap, ArrowRight, ArrowLeft, Lock, Mail, KeyRound, CheckCircle2 } from "lucide-react";
 
 type LoginPortalProps = {
   mode: "admin" | "user";
@@ -14,12 +14,49 @@ export function LoginPortal({ mode, onSwitchMode, onSuccess }: LoginPortalProps)
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [forgotOpen, setForgotOpen] = useState(false);
+  const [forgotEmail, setForgotEmail] = useState("");
+  const [forgotLoading, setForgotLoading] = useState(false);
+  const [forgotError, setForgotError] = useState<string | null>(null);
+  const [forgotSuccess, setForgotSuccess] = useState<string | null>(null);
 
   function switchPortal(next: "admin" | "user") {
     setError(null);
     setPassword("");
+    setForgotOpen(false);
+    setForgotError(null);
+    setForgotSuccess(null);
     setEmail(next === "admin" ? "superadmin@bigleap.in" : "priya@bigleap.in");
     onSwitchMode(next);
+  }
+
+  function openForgotPassword() {
+    setError(null);
+    setForgotError(null);
+    setForgotSuccess(null);
+    setForgotEmail(email.trim());
+    setForgotOpen(true);
+  }
+
+  async function handleForgotSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setForgotLoading(true);
+    setForgotError(null);
+    setForgotSuccess(null);
+    try {
+      const targetEmail = forgotEmail.trim();
+      const res = await api.forgotPassword(targetEmail, isAdmin ? "admin" : "user");
+      setEmail(targetEmail);
+      setPassword("");
+      setForgotSuccess(
+        res.message ||
+          `A new password has been sent to ${targetEmail}. Please check your inbox and sign in.`
+      );
+    } catch (err: any) {
+      setForgotError(err?.message || "Failed to send password reset email");
+    } finally {
+      setForgotLoading(false);
+    }
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -59,52 +96,124 @@ export function LoginPortal({ mode, onSwitchMode, onSuccess }: LoginPortalProps)
             Restricted executive portal (`/admin/login`). Manage all clients, create team users, assign projects, and configure direct social APIs.
           </p>
 
-          {error && (
+          {error && !forgotOpen && (
             <div className="p-3 rounded-lg bg-red-500/15 border border-red-500/40 text-red-200 text-xs">
               {error}
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <label className="text-xs font-semibold text-slate-300">Admin Email</label>
-              <div className="relative mt-1">
-                <Mail className="h-4 w-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="superadmin@bigleap.in"
-                  className="w-full pl-9 pr-3 py-2.5 rounded-lg bg-slate-800 border border-slate-700 text-sm text-white focus:border-violet-500 outline-none"
-                />
+          {forgotOpen ? (
+            <form onSubmit={handleForgotSubmit} className="space-y-4">
+              <div className="p-3 rounded-lg bg-slate-800/80 border border-slate-700 text-xs text-slate-300 flex items-start gap-2.5">
+                <KeyRound className="h-4 w-4 text-violet-400 shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-semibold text-white">Reset Admin Password via Email</div>
+                  <div className="text-slate-400 mt-0.5">
+                    Enter your registered Admin email address. A new temporary password will be sent directly to your inbox.
+                  </div>
+                </div>
               </div>
-            </div>
 
-            <div>
-              <label className="text-xs font-semibold text-slate-300">Password</label>
-              <div className="relative mt-1">
-                <Lock className="h-4 w-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="password"
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Enter admin password"
-                  className="w-full pl-9 pr-3 py-2.5 rounded-lg bg-slate-800 border border-slate-700 text-sm text-white focus:border-violet-500 outline-none"
-                />
+              {forgotError && (
+                <div className="p-3 rounded-lg bg-red-500/15 border border-red-500/40 text-red-200 text-xs">
+                  {forgotError}
+                </div>
+              )}
+              {forgotSuccess && (
+                <div className="p-3 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 text-xs flex items-start gap-2">
+                  <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
+                  <span>{forgotSuccess}</span>
+                </div>
+              )}
+
+              <div>
+                <label className="text-xs font-semibold text-slate-300">Registered Admin Email</label>
+                <div className="relative mt-1">
+                  <Mail className="h-4 w-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="email"
+                    required
+                    value={forgotEmail}
+                    onChange={(e) => setForgotEmail(e.target.value)}
+                    placeholder="superadmin@bigleap.in"
+                    className="w-full pl-9 pr-3 py-2.5 rounded-lg bg-slate-800 border border-slate-700 text-sm text-white focus:border-violet-500 outline-none"
+                  />
+                </div>
               </div>
-            </div>
 
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full py-2.5 rounded-lg bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 font-semibold text-sm flex items-center justify-center gap-2 transition-all"
-            >
-              <span>{loading ? "Signing in..." : "Sign In as Super Admin / Admin"}</span>
-              <ArrowRight className="h-4 w-4" />
-            </button>
-          </form>
+              <button
+                type="submit"
+                disabled={forgotLoading}
+                className="w-full py-2.5 rounded-lg bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 font-semibold text-sm flex items-center justify-center gap-2 transition-all disabled:opacity-60"
+              >
+                <span>{forgotLoading ? "Sending New Password..." : "Send New Password to Email"}</span>
+                <ArrowRight className="h-4 w-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setForgotOpen(false);
+                  setForgotError(null);
+                  setForgotSuccess(null);
+                }}
+                className="w-full py-2 rounded-lg border border-slate-700 text-xs font-semibold text-slate-300 hover:text-white hover:bg-slate-800 flex items-center justify-center gap-1.5"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                Back to Admin Sign In
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <div>
+                <label className="text-xs font-semibold text-slate-300">Admin Email</label>
+                <div className="relative mt-1">
+                  <Mail className="h-4 w-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="superadmin@bigleap.in"
+                    className="w-full pl-9 pr-3 py-2.5 rounded-lg bg-slate-800 border border-slate-700 text-sm text-white focus:border-violet-500 outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-semibold text-slate-300">Password</label>
+                  <button
+                    type="button"
+                    onClick={openForgotPassword}
+                    className="text-[11px] font-medium text-violet-300 hover:text-white hover:underline underline-offset-4"
+                  >
+                    Forgot password?
+                  </button>
+                </div>
+                <div className="relative mt-1">
+                  <Lock className="h-4 w-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="password"
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Enter admin password"
+                    className="w-full pl-9 pr-3 py-2.5 rounded-lg bg-slate-800 border border-slate-700 text-sm text-white focus:border-violet-500 outline-none"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full py-2.5 rounded-lg bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 font-semibold text-sm flex items-center justify-center gap-2 transition-all"
+              >
+                <span>{loading ? "Signing in..." : "Sign In as Super Admin / Admin"}</span>
+                <ArrowRight className="h-4 w-4" />
+              </button>
+            </form>
+          )}
 
           <div className="p-3 rounded-lg bg-slate-800/70 border border-slate-700 text-[11px] text-slate-300 space-y-1">
             <div className="font-semibold text-violet-300">Default Super Admin Credentials</div>
@@ -145,52 +254,124 @@ export function LoginPortal({ mode, onSwitchMode, onSuccess }: LoginPortalProps)
           Team Workspace (`/login`). Sign in with credentials created by your Admin to view your assigned projects and tasks.
         </p>
 
-        {error && (
+        {error && !forgotOpen && (
           <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs">
             {error}
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label className="text-xs font-semibold text-slate-700">User Email</label>
-            <div className="relative mt-1">
-              <Mail className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="priya@bigleap.in"
-                className="w-full pl-9 pr-3 py-2.5 rounded-lg bg-white border border-slate-200 text-sm text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-none"
-              />
+        {forgotOpen ? (
+          <form onSubmit={handleForgotSubmit} className="space-y-4">
+            <div className="p-3 rounded-lg bg-indigo-50 border border-indigo-200 text-xs text-slate-700 flex items-start gap-2.5">
+              <KeyRound className="h-4 w-4 text-indigo-600 shrink-0 mt-0.5" />
+              <div>
+                <div className="font-semibold text-slate-900">Reset Password via Registered Email</div>
+                <div className="text-slate-600 mt-0.5">
+                  Enter your registered email address. We will generate a new temporary password and send it to your inbox.
+                </div>
+              </div>
             </div>
-          </div>
 
-          <div>
-            <label className="text-xs font-semibold text-slate-700">Password</label>
-            <div className="relative mt-1">
-              <Lock className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Enter your password"
-                className="w-full pl-9 pr-3 py-2.5 rounded-lg bg-white border border-slate-200 text-sm text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-none"
-              />
+            {forgotError && (
+              <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs">
+                {forgotError}
+              </div>
+            )}
+            {forgotSuccess && (
+              <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-start gap-2">
+                <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+                <span>{forgotSuccess}</span>
+              </div>
+            )}
+
+            <div>
+              <label className="text-xs font-semibold text-slate-700">Registered User Email</label>
+              <div className="relative mt-1">
+                <Mail className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="email"
+                  required
+                  value={forgotEmail}
+                  onChange={(e) => setForgotEmail(e.target.value)}
+                  placeholder="priya@bigleap.in"
+                  className="w-full pl-9 pr-3 py-2.5 rounded-lg bg-white border border-slate-200 text-sm text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-none"
+                />
+              </div>
             </div>
-          </div>
 
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full py-2.5 rounded-lg bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all shadow-sm"
-          >
-            <span>{loading ? "Signing in..." : "Sign In to My Projects"}</span>
-            <ArrowRight className="h-4 w-4" />
-          </button>
-        </form>
+            <button
+              type="submit"
+              disabled={forgotLoading}
+              className="w-full py-2.5 rounded-lg bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all shadow-sm disabled:opacity-60"
+            >
+              <span>{forgotLoading ? "Sending New Password..." : "Send New Password to Email"}</span>
+              <ArrowRight className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setForgotOpen(false);
+                setForgotError(null);
+                setForgotSuccess(null);
+              }}
+              className="w-full py-2 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-50 flex items-center justify-center gap-1.5"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Back to User Sign In
+            </button>
+          </form>
+        ) : (
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div>
+              <label className="text-xs font-semibold text-slate-700">User Email</label>
+              <div className="relative mt-1">
+                <Mail className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="priya@bigleap.in"
+                  className="w-full pl-9 pr-3 py-2.5 rounded-lg bg-white border border-slate-200 text-sm text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-none"
+                />
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-semibold text-slate-700">Password</label>
+                <button
+                  type="button"
+                  onClick={openForgotPassword}
+                  className="text-[11px] font-medium text-indigo-600 hover:text-indigo-800 hover:underline underline-offset-4"
+                >
+                  Forgot password?
+                </button>
+              </div>
+              <div className="relative mt-1">
+                <Lock className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="password"
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Enter your password"
+                  className="w-full pl-9 pr-3 py-2.5 rounded-lg bg-white border border-slate-200 text-sm text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-none"
+                />
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full py-2.5 rounded-lg bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all shadow-sm"
+            >
+              <span>{loading ? "Signing in..." : "Sign In to My Projects"}</span>
+              <ArrowRight className="h-4 w-4" />
+            </button>
+          </form>
+        )}
 
         <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-600 space-y-1">
           <div className="font-semibold text-slate-800">Sample User Accounts</div>

@@ -48,6 +48,7 @@ export function createApp() {
     if (
       p.startsWith("/auth/admin/login") ||
       p.startsWith("/auth/user/login") ||
+      p.startsWith("/auth/forgot-password") ||
       p.startsWith("/auth/logout") ||
       p.startsWith("/chat/typing") ||
       p.startsWith("/chat/presence") ||

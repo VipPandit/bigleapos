@@ -43,6 +43,7 @@ export function Settings() {
   const [cloudStatus, setCloudStatus] = useState<any>(null);
   const [cloudLoading, setCloudLoading] = useState(false);
   const [migratingCloud, setMigratingCloud] = useState(false);
+  const [testingSmtp, setTestingSmtp] = useState(false);
   const [cleanGridFsAfter, setCleanGridFsAfter] = useState(true);
   const [migrationSummary, setMigrationSummary] = useState<any>(null);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
@@ -114,6 +115,18 @@ export function Settings() {
       window.setTimeout(() => {
         refreshCloudStatus().catch(() => {});
       }, 3000);
+    }
+  }
+
+  async function handleTestSmtp() {
+    setTestingSmtp(true);
+    try {
+      const res = await api.testSmtpEmail();
+      setSavedMsg(`Test email sent to ${res.recipient}. SMTP email delivery is working!`);
+    } catch (err: any) {
+      setSavedMsg(err?.message || "SMTP test failed. Check your SMTP Host, Port, Username, and App Password.");
+    } finally {
+      setTestingSmtp(false);
     }
   }
 
@@ -364,7 +377,7 @@ export function Settings() {
           </div>
           <div>
             <label className="text-xs font-semibold text-slate-600 flex items-center justify-between">
-              <span>SMTP Host (Approval Emails)</span>
+              <span>SMTP Host (Approvals & Password Reset Emails)</span>
               <Badge color={flags.smtp ? "green" : "slate"}>{flags.smtp ? "Set" : "Optional"}</Badge>
             </label>
             <input
@@ -452,7 +465,15 @@ export function Settings() {
               </div>
             </div>
           </div>
-          <div className="md:col-span-2 flex justify-end">
+          <div className="md:col-span-2 flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={handleTestSmtp}
+              disabled={testingSmtp}
+              className="px-4 py-2 rounded-lg text-sm font-semibold border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 disabled:opacity-60"
+            >
+              {testingSmtp ? "Sending Test..." : "Send Test Email (Verify SMTP)"}
+            </button>
             <button
               type="submit"
               className="px-4 py-2 rounded-lg text-sm font-semibold bg-gradient-to-r from-violet-600 to-indigo-600 text-white inline-flex items-center gap-1.5"

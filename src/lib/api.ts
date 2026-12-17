@@ -25,6 +25,7 @@ function detectSyncEntity(path: string): string | null {
   if (
     p.startsWith("/api/auth/admin/login") ||
     p.startsWith("/api/auth/user/login") ||
+    p.startsWith("/api/auth/forgot-password") ||
     p.startsWith("/api/auth/logout") ||
     p.startsWith("/api/chat/typing") ||
     p.startsWith("/api/chat/presence") ||
@@ -188,6 +189,11 @@ export const api = {
     apiFetch<{ ok: boolean; message: string }>("/api/auth/change-password", {
       method: "POST",
       body: JSON.stringify(body),
+    }),
+  forgotPassword: (email: string, portal?: "admin" | "user") =>
+    apiFetch<{ ok: boolean; message: string }>("/api/auth/forgot-password", {
+      method: "POST",
+      body: JSON.stringify({ email, portal }),
     }),
   logout: () => apiFetch("/api/auth/logout", { method: "POST" }),
 
@@ -480,6 +486,11 @@ export const api = {
   getSettings: () => apiFetch<any>("/api/settings"),
   saveAgencySettings: (body: any) => apiFetch("/api/settings/agency", { method: "PUT", body: JSON.stringify(body) }),
   saveApiKeys: (body: any) => apiFetch<any>("/api/settings/keys", { method: "PUT", body: JSON.stringify(body) }),
+  testSmtpEmail: (toEmail?: string) =>
+    apiFetch<{ ok: boolean; recipient: string }>("/api/settings/test-smtp", {
+      method: "POST",
+      body: JSON.stringify({ toEmail }),
+    }),
   getCloudinaryStatus: () => apiFetch<any>("/api/storage/cloudinary/status"),
   migrateToCloudinary: (cleanGridFsAfter = true) =>
     apiFetch<any>("/api/storage/cloudinary/migrate", {
