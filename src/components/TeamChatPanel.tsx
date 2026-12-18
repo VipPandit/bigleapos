@@ -408,6 +408,22 @@ export function TeamChatPanel({
   }, [activeChannelId]);
 
   useEffect(() => {
+    const syncComposerHeight = () => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.style.height = "auto";
+      const halfScreen = Math.max(180, Math.floor(window.innerHeight * 0.5));
+      const maxPx = variant === "dock" ? Math.min(240, halfScreen) : halfScreen;
+      const nextHeight = Math.min(el.scrollHeight, maxPx);
+      el.style.height = `${nextHeight}px`;
+      el.style.overflowY = el.scrollHeight > maxPx ? "auto" : "hidden";
+    };
+    syncComposerHeight();
+    window.addEventListener("resize", syncComposerHeight);
+    return () => window.removeEventListener("resize", syncComposerHeight);
+  }, [draft, activeChannelId, variant]);
+
+  useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages.length, activeChannelId]);
 
@@ -2693,7 +2709,7 @@ export function TeamChatPanel({
                 ? `Message ${activeChannel.type === "dm" ? activeChannel.name : `#${activeChannel.slug || activeChannel.name}`} (@ tag, emoji, Ctrl+V screenshot)...`
                 : "Write message, @ tag, or Ctrl+V screenshot..."
             }
-            className="flex-1 min-w-0 resize-none px-3 py-2 text-xs border border-slate-200 rounded-xl bg-slate-50 focus:bg-white focus:outline-none focus:border-indigo-400 max-h-24"
+            className="flex-1 min-w-0 resize-none px-3 py-2 text-xs leading-relaxed border border-slate-200 rounded-xl bg-slate-50 focus:bg-white focus:outline-none focus:border-indigo-400 max-h-[50vh]"
           />
           <button
             type="submit"
