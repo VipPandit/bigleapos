@@ -3,18 +3,33 @@ import fs from "node:fs";
 import path from "node:path";
 import mongoose from "mongoose";
 import sharp from "sharp";
-import { ChatMessage, Client, ClientFile, ContentVersion, Post, Setting } from "../models/index.js";
+import {
+  AiRun,
+  AuditLog,
+  AutomationLog,
+  ChatMessage,
+  Client,
+  ClientFile,
+  ContentVersion,
+  Post,
+  Session,
+  Setting,
+  UserNotification,
+} from "../models/index.js";
 import { decryptJson } from "../utils/crypto.js";
 import { deleteGridFsFiles, getGridFsBucket } from "./gridfsBackup.js";
 
 let lastUploadError = "";
 let lastMigrationStatus = null;
 let activeMigrationSummary = null;
+let lastAutoThresholdStatus = null;
 
 export function getLastMigrationStatus() {
   return {
     inProgress: Boolean(activeMigrationPromise),
     lastUploadError,
+    autoThresholdPct: 80,
+    lastAutoThresholdStatus,
     liveProgress: activeMigrationSummary
       ? {
           migratedChatFiles: activeMigrationSummary.migratedChatFiles,
@@ -124,28 +139,62 @@ export async function uploadToCloudinary({
   let effectiveMime = mimeType || "application/octet-stream";
   let effectiveName = originalName || "upload";
 
-  // Cloudinary Free plan rejects single images > 10 MB; optimize oversized raster images cleanly via sharp
+  // Cloudinary Free plan rejects single images > 10 MB; progressively optimize oversized raster images cleanly via sharp
   if (
     resourceType === "image" &&
-    dataBuf.length > 9.5 * 1024 * 1024 &&
+    dataBuf.length > 9.2 * 1024 * 1024 &&
     !/\.(svg|gif)$/i.test(effectiveName) &&
     effectiveMime !== "image/svg+xml" &&
     effectiveMime !== "image/gif"
   ) {
-    try {
-      const optimized = await sharp(dataBuf)
-        .rotate()
-        .resize(3200, 3200, { fit: "inside", withoutEnlargement: true })
-        .webp({ quality: 86 })
-        .toBuffer();
-      if (optimized && optimized.length > 0 && optimized.length < dataBuf.length) {
-        dataBuf = optimized;
-        effectiveMime = "image/webp";
-        effectiveName = `${effectiveName.replace(/\.[^.]+$/, "")}.webp`;
+    const steps = [
+      { maxDim: 3200, quality: 86 },
+      { maxDim: 2200, quality: 78 },
+      { maxDim: 1600, quality: 68 },
+    ];
+    for (const step of steps) {
+      try {
+        const optimized = await sharp(dataBuf)
+          .rotate()
+          .resize(step.maxDim, step.maxDim, { fit: "inside", withoutEnlargement: true })
+          .webp({ quality: step.quality })
+          .toBuffer();
+        if (optimized && optimized.length > 0 && optimized.length < dataBuf.length) {
+          dataBuf = optimized;
+          effectiveMime = "image/webp";
+          effectiveName = `${effectiveName.replace(/\.[^.]+$/, "")}.webp`;
+          if (dataBuf.length <= 9.2 * 1024 * 1024) break;
+        }
+      } catch {
+        break;
       }
-    } catch {
-      // keep original buffer if sharp cannot decode
     }
+  }
+
+  // Videos > 9 MB (up to 100 MB on Cloudinary Free) use chunked upload
+  if (resourceType === "video" && dataBuf.length > 9 * 1024 * 1024) {
+    return uploadBufferChunkedToCloudinary({
+      buffer: dataBuf,
+      folder,
+      publicId,
+      mimeType: effectiveMime,
+      originalName: effectiveName,
+      resourceType: "video",
+      cfg,
+    });
+  }
+
+  // Raw files > 9.2 MB (e.g. large PDFs / ZIPs blocked by Cloudinary Free 10 MB raw cap)
+  // are split into clean <= 7 MB Cloudinary parts so 0 bytes stay in MongoDB Atlas.
+  if (resourceType === "raw" && dataBuf.length > 9.2 * 1024 * 1024) {
+    return uploadBufferPartsToCloudinary({
+      buffer: dataBuf,
+      folder,
+      publicId,
+      mimeType: effectiveMime,
+      originalName: effectiveName,
+      cfg,
+    });
   }
 
   const timestamp = Math.floor(Date.now() / 1000);
@@ -389,8 +438,11 @@ export async function getMongoStorageBreakdown() {
   const storageSizeBytes = Number(dbStats.storageSize || collections.reduce((s, c) => s + c.storageBytes, 0));
   const indexSizeBytes = Number(dbStats.indexSize || 0);
   const totalUsedBytes = dataSizeBytes + indexSizeBytes;
+  const effectiveUsedBytes = Math.max(totalUsedBytes, storageSizeBytes);
   const textAndAppBytes = Math.max(0, totalUsedBytes - mediaGridFsBytes);
-  const usedPct = Number(((totalUsedBytes / limitBytes) * 100).toFixed(1));
+  const dataUsedPct = Number(((totalUsedBytes / limitBytes) * 100).toFixed(1));
+  const allocatedPct = Number(((storageSizeBytes / limitBytes) * 100).toFixed(1));
+  const usedPct = Number(((effectiveUsedBytes / limitBytes) * 100).toFixed(1));
 
   return {
     ok: true,
@@ -399,6 +451,9 @@ export async function getMongoStorageBreakdown() {
     storageSizeBytes,
     indexSizeBytes,
     totalUsedBytes,
+    effectiveUsedBytes,
+    dataUsedPct,
+    allocatedPct,
     usedPct,
     mediaGridFsBytes,
     textAndAppBytes,
@@ -427,6 +482,196 @@ async function readBufferFromGridFsById(bucket, fileId) {
     ds.on("error", () => resolve(null));
     ds.on("end", () => resolve(Buffer.concat(chunks)));
   });
+}
+
+async function uploadBufferChunkedToCloudinary({
+  buffer,
+  folder,
+  publicId,
+  mimeType,
+  originalName,
+  resourceType = "video",
+  cfg,
+}) {
+  const totalBytes = Number(buffer?.length || 0);
+  if (!totalBytes) return { ok: false, error: "Empty buffer" };
+  const resolvedPublicId =
+    sanitizePublicId(publicId || originalName) +
+    (resourceType === "raw" ? path.extname(String(originalName || "")) : "");
+  const uploadId = `bl_${Date.now().toString(36)}_${crypto.randomBytes(6).toString("hex")}`;
+  const chunkTargetSize = 6 * 1024 * 1024;
+  let lastJson = {};
+
+  try {
+    for (let offset = 0; offset < totalBytes; offset += chunkTargetSize) {
+      const slice = buffer.subarray(offset, Math.min(totalBytes, offset + chunkTargetSize));
+      const endOffset = offset + slice.length - 1;
+      const timestamp = Math.floor(Date.now() / 1000);
+      const signature = signCloudinaryParams({ folder, public_id: resolvedPublicId, timestamp }, cfg.apiSecret);
+      const fd = new FormData();
+      const blob = new Blob([slice], { type: mimeType || "application/octet-stream" });
+      fd.append("file", blob, originalName || "upload");
+      fd.append("api_key", cfg.apiKey);
+      fd.append("timestamp", String(timestamp));
+      fd.append("folder", folder);
+      fd.append("public_id", resolvedPublicId);
+      fd.append("signature", signature);
+
+      const res = await fetch(`https://api.cloudinary.com/v1_1/${cfg.cloudName}/${resourceType}/upload`, {
+        method: "POST",
+        headers: {
+          "X-Unique-Upload-Id": uploadId,
+          "Content-Range": `bytes ${offset}-${endOffset}/${totalBytes}`,
+        },
+        body: fd,
+        signal: AbortSignal.timeout(90000),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const errMsg = json?.error?.message || `Cloudinary chunk HTTP ${res.status}`;
+        lastUploadError = `${new Date().toISOString()} (${resourceType} chunked): ${errMsg}`;
+        return { ok: false, error: errMsg };
+      }
+      lastJson = json;
+    }
+    if (!lastJson?.secure_url) return { ok: false, error: "Cloudinary chunked upload finished without URL" };
+    return {
+      ok: true,
+      secureUrl: lastJson.secure_url,
+      publicId: lastJson.public_id,
+      resourceType: lastJson.resource_type || resourceType,
+      bytes: Number(lastJson.bytes) || totalBytes,
+      format: lastJson.format || "",
+    };
+  } catch (err) {
+    return { ok: false, error: err?.message || "Cloudinary chunked upload failed" };
+  }
+}
+
+async function uploadSingleRawPartToCloudinary({ partBuf, partIndex, folder, basePublicId, originalName, cfg }) {
+  const partPublicId = `${basePublicId}_part${partIndex}${path.extname(String(originalName || "")) || ".bin"}`;
+  const timestamp = Math.floor(Date.now() / 1000);
+  const signature = signCloudinaryParams({ folder, public_id: partPublicId, timestamp }, cfg.apiSecret);
+  const fd = new FormData();
+  const blob = new Blob([partBuf], { type: "application/octet-stream" });
+  fd.append("file", blob, `${originalName || "file"}.part${partIndex}`);
+  fd.append("api_key", cfg.apiKey);
+  fd.append("timestamp", String(timestamp));
+  fd.append("folder", folder);
+  fd.append("public_id", partPublicId);
+  fd.append("signature", signature);
+
+  const res = await fetch(`https://api.cloudinary.com/v1_1/${cfg.cloudName}/raw/upload`, {
+    method: "POST",
+    body: fd,
+    signal: AbortSignal.timeout(90000),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok || !json?.secure_url) {
+    const errMsg = json?.error?.message || `Cloudinary part HTTP ${res.status}`;
+    lastUploadError = `${new Date().toISOString()} (raw part ${partIndex}): ${errMsg}`;
+    throw new Error(errMsg);
+  }
+  return {
+    url: json.secure_url,
+    publicId: json.public_id,
+    bytes: Number(json.bytes) || partBuf.length,
+  };
+}
+
+async function uploadBufferPartsToCloudinary({ buffer, folder, publicId, originalName, cfg }) {
+  const totalBytes = Number(buffer?.length || 0);
+  if (!totalBytes) return { ok: false, error: "Empty buffer" };
+  const partSize = 7 * 1024 * 1024; // 7 MB keeps every raw part safely below Cloudinary Free 10 MB limit
+  const basePublicId = sanitizePublicId(publicId || originalName);
+  const parts = [];
+  try {
+    let idx = 0;
+    for (let offset = 0; offset < totalBytes; offset += partSize) {
+      const slice = buffer.subarray(offset, Math.min(totalBytes, offset + partSize));
+      const uploadedPart = await uploadSingleRawPartToCloudinary({
+        partBuf: slice,
+        partIndex: idx,
+        folder,
+        basePublicId,
+        originalName,
+        cfg,
+      });
+      parts.push(uploadedPart);
+      idx += 1;
+    }
+    return {
+      ok: true,
+      isMultipart: true,
+      secureUrl: "",
+      parts,
+      publicId: parts[0]?.publicId || "",
+      resourceType: "raw",
+      bytes: totalBytes,
+    };
+  } catch (err) {
+    for (const p of parts) {
+      if (p.publicId) void deleteFromCloudinary(p.publicId, "raw");
+    }
+    return { ok: false, error: err?.message || "Cloudinary multipart upload failed" };
+  }
+}
+
+async function uploadGridFsPartsToCloudinary({ bucket, fileDoc, folder, publicId, originalName, cfg }) {
+  const totalBytes = Number(fileDoc?.length || 0);
+  if (!totalBytes) return { ok: false, error: "Empty GridFS file" };
+  const partSize = 7 * 1024 * 1024;
+  const basePublicId = sanitizePublicId(publicId || originalName);
+  const parts = [];
+  let pending = Buffer.alloc(0);
+  let idx = 0;
+
+  try {
+    const ds = bucket.openDownloadStream(fileDoc._id);
+    for await (const pieceRaw of ds) {
+      const piece = Buffer.isBuffer(pieceRaw) ? pieceRaw : Buffer.from(pieceRaw);
+      pending = pending.length ? Buffer.concat([pending, piece]) : piece;
+      while (pending.length >= partSize) {
+        const slice = pending.subarray(0, partSize);
+        pending = pending.subarray(partSize);
+        const uploadedPart = await uploadSingleRawPartToCloudinary({
+          partBuf: slice,
+          partIndex: idx,
+          folder,
+          basePublicId,
+          originalName,
+          cfg,
+        });
+        parts.push(uploadedPart);
+        idx += 1;
+      }
+    }
+    if (pending.length > 0) {
+      const uploadedPart = await uploadSingleRawPartToCloudinary({
+        partBuf: pending,
+        partIndex: idx,
+        folder,
+        basePublicId,
+        originalName,
+        cfg,
+      });
+      parts.push(uploadedPart);
+    }
+    return {
+      ok: true,
+      isMultipart: true,
+      secureUrl: "",
+      parts,
+      publicId: parts[0]?.publicId || "",
+      resourceType: "raw",
+      bytes: totalBytes,
+    };
+  } catch (err) {
+    for (const p of parts) {
+      if (p.publicId) void deleteFromCloudinary(p.publicId, "raw");
+    }
+    return { ok: false, error: err?.message || "Cloudinary GridFS multipart upload failed" };
+  }
 }
 
 async function uploadGridFsChunkedToCloudinary({
@@ -532,7 +777,23 @@ async function uploadGridFsFileToCloudinary({
   if (!meta) return { missing: true, ok: false };
 
   const size = Number(meta.fileDoc?.length || 0);
-  if (size > 12 * 1024 * 1024) {
+  const resourceType = detectCloudinaryResourceType(mimeType, originalName);
+
+  // Oversized raw documents (> 9.2 MB) exceed Cloudinary Free's 10 MB raw asset cap;
+  // upload them seamlessly in <= 7 MB Cloudinary parts so MongoDB Atlas holds 0 binary chunks.
+  if (resourceType === "raw" && size > 9.2 * 1024 * 1024) {
+    return uploadGridFsPartsToCloudinary({
+      bucket: meta.bucket,
+      fileDoc: meta.fileDoc,
+      folder,
+      publicId,
+      originalName,
+      cfg,
+    });
+  }
+
+  // Videos > 9 MB stream in 6 MB chunks (Cloudinary Free supports up to 100 MB video)
+  if (resourceType === "video" && size > 9 * 1024 * 1024) {
     return uploadGridFsChunkedToCloudinary({
       bucket: meta.bucket,
       fileDoc: meta.fileDoc,
@@ -611,7 +872,15 @@ export async function migrateGridFsToCloudinary({ cleanGridFsAfter = false } = {
           if (up.missing) continue;
           if (up.ok) chatUploadCache.set(storedName, up);
         }
-        if (up.ok) {
+        if (up.ok && up.isMultipart && Array.isArray(up.parts) && up.parts.length > 0) {
+          att.url = `/api/chat/files/${encodeURIComponent(storedName)}`;
+          att.cloudinaryParts = up.parts;
+          att.cloudinaryPublicId = up.parts[0]?.publicId || "";
+          att.cloudinaryResourceType = "raw";
+          dirty = true;
+          summary.migratedChatFiles += 1;
+          migratedNamesInMsg.push(storedName, rawTail);
+        } else if (up.ok) {
           att.url = up.secureUrl;
           att.cloudinaryPublicId = up.publicId;
           att.cloudinaryResourceType = up.resourceType;
@@ -629,7 +898,15 @@ export async function migrateGridFsToCloudinary({ cleanGridFsAfter = false } = {
           for (const candidate of new Set(migratedNamesInMsg)) {
             if (!candidate) continue;
             const stillReferenced = await ChatMessage.exists({
-              "attachments.url": { $regex: escapeRegexLiteral(candidate) },
+              attachments: {
+                $elemMatch: {
+                  url: { $regex: escapeRegexLiteral(candidate) },
+                  $or: [
+                    { cloudinaryParts: { $exists: false } },
+                    { cloudinaryParts: { $size: 0 } },
+                  ],
+                },
+              },
             });
             if (!stillReferenced) {
               await deleteGridFsFiles("chat_files", { filename: candidate });
@@ -860,7 +1137,7 @@ export async function migrateGridFsToCloudinary({ cleanGridFsAfter = false } = {
         }
       };
 
-      // 4a. chat_files still needed
+      // 4a. chat_files still needed (only entries NOT backed by Cloudinary parts or CDN URL)
       const stillChat = new Set();
       const remainingChatMsgs = await ChatMessage.find(
         { "attachments.url": { $regex: "/api/chat/files/" } },
@@ -868,6 +1145,7 @@ export async function migrateGridFsToCloudinary({ cleanGridFsAfter = false } = {
       ).lean();
       for (const m of remainingChatMsgs) {
         for (const att of m.attachments || []) {
+          if (Array.isArray(att?.cloudinaryParts) && att.cloudinaryParts.length > 0) continue;
           const match = String(att?.url || "").match(/\/api\/chat\/files\/([^/?#]+)/);
           if (!match) continue;
           const tail = match[1];
@@ -1006,4 +1284,101 @@ export async function ensureCloudinaryMigratedInBackground({ reason = "auto", cl
     }
   })();
   return activeMigrationPromise;
+}
+
+async function purgeStaleOperationalLogsIfNeeded() {
+  const actions = [];
+  const nowDate = new Date();
+  const cutoff14d = new Date(Date.now() - 14 * 24 * 3600 * 1000);
+
+  const expiredSess = await Session.deleteMany({ expiresAt: { $lt: nowDate } }).catch(() => ({ deletedCount: 0 }));
+  if (expiredSess?.deletedCount) actions.push(`expired_sessions:${expiredSess.deletedCount}`);
+
+  const oldNotifs = await UserNotification.deleteMany({
+    isRead: true,
+    createdAt: { $lt: cutoff14d },
+  }).catch(() => ({ deletedCount: 0 }));
+  if (oldNotifs?.deletedCount) actions.push(`old_read_notifs:${oldNotifs.deletedCount}`);
+
+  for (const [label, Model] of [
+    ["automationlogs", AutomationLog],
+    ["auditlogs", AuditLog],
+    ["airuns", AiRun],
+  ]) {
+    try {
+      const keepRows = await Model.find().sort({ createdAt: -1 }).limit(500).select("_id").lean();
+      if (keepRows.length === 500) {
+        const keepIds = keepRows.map((r) => r._id);
+        const del = await Model.deleteMany({ _id: { $nin: keepIds } });
+        if (del?.deletedCount) actions.push(`${label}:${del.deletedCount}`);
+      }
+    } catch {}
+  }
+
+  if (actions.length > 0 && mongoose.connection.readyState === 1 && mongoose.connection.db) {
+    const db = mongoose.connection.db;
+    for (const col of ["sessions", "usernotifications", "automationlogs", "auditlogs", "airuns"]) {
+      await db.command({ compact: col }).catch(() => {});
+    }
+  }
+  return actions;
+}
+
+export async function checkAndAutoOffloadAtThreshold({
+  thresholdPct = 80,
+  reason = "auto_80pct_watchdog",
+} = {}) {
+  const checkedAt = new Date().toISOString();
+  try {
+    const [cfg, beforeStats, gridfs] = await Promise.all([
+      getCloudinaryConfig(),
+      getMongoStorageBreakdown(),
+      getGridFsStorageSummary(),
+    ]);
+
+    const overThreshold = Boolean(beforeStats?.ok && beforeStats.usedPct >= thresholdPct);
+    const hasGridFsBacklog = (gridfs?.totalFiles || 0) > 0 || (beforeStats?.mediaGridFsBytes || 0) > 0;
+    const actions = [];
+
+    if (cfg.configured && (overThreshold || hasGridFsBacklog)) {
+      const mig = await ensureCloudinaryMigratedInBackground({
+        reason: overThreshold ? `threshold_${thresholdPct}pct_${reason}` : reason,
+        cleanGridFsAfter: true,
+      });
+      if (!mig?.skipped) actions.push("cloudinary_offload");
+    }
+
+    let afterStats = beforeStats;
+    if (overThreshold || actions.length > 0) {
+      afterStats = await getMongoStorageBreakdown();
+      if (afterStats?.ok && afterStats.usedPct >= thresholdPct) {
+        const trimmed = await purgeStaleOperationalLogsIfNeeded();
+        if (trimmed.length > 0) {
+          actions.push(...trimmed);
+          afterStats = await getMongoStorageBreakdown();
+        }
+      }
+    }
+
+    lastAutoThresholdStatus = {
+      checkedAt,
+      thresholdPct,
+      usedPctBefore: beforeStats?.usedPct ?? 0,
+      usedPctAfter: afterStats?.usedPct ?? 0,
+      dataUsedPct: afterStats?.dataUsedPct ?? 0,
+      allocatedPct: afterStats?.allocatedPct ?? 0,
+      triggered: overThreshold || actions.length > 0,
+      cloudinaryConfigured: Boolean(cfg.configured),
+      actions,
+    };
+    return lastAutoThresholdStatus;
+  } catch (err) {
+    lastAutoThresholdStatus = {
+      checkedAt,
+      thresholdPct,
+      triggered: false,
+      error: err?.message || "Watchdog error",
+    };
+    return lastAutoThresholdStatus;
+  }
 }

@@ -196,9 +196,9 @@ export function Dashboard({
                   <span>
                     {!cloudStatus.configured
                       ? "Cloudinary Is Not Connected on Live Server — Media Is Currently Saved in MongoDB"
-                      : `MongoDB Atlas: ${formatMb(cloudStatus.mongoStats?.totalUsedBytes || 0)} / 512 MB (${
+                      : `MongoDB Atlas: ${formatMb(cloudStatus.mongoStats?.effectiveUsedBytes || cloudStatus.mongoStats?.totalUsedBytes || 0)} / 512 MB (${
                           cloudStatus.mongoStats?.usedPct ?? 0
-                        }%)`}
+                        }%) • Auto-Offload ≥ 80% Active`}
                   </span>
                 </div>
                 <div className="text-xs text-amber-900">

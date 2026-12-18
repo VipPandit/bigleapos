@@ -24,7 +24,11 @@ import {
   ensureFileOnDiskFromGridFs,
   saveFileToGridFs,
 } from "../services/gridfsBackup.js";
-import { deleteFromCloudinary, uploadToCloudinary } from "../services/cloudinaryStorage.js";
+import {
+  checkAndAutoOffloadAtThreshold,
+  deleteFromCloudinary,
+  uploadToCloudinary,
+} from "../services/cloudinaryStorage.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const CHAT_UPLOADS_DIR = path.resolve(__dirname, "../../data/chat_uploads");
@@ -711,6 +715,11 @@ chatRouter.delete("/channels/:id", async (req, res, next) => {
             void deleteFromCloudinary(att.cloudinaryPublicId, att.cloudinaryResourceType || "image");
           }
         }
+        for (const p of att?.cloudinaryParts || []) {
+          if (p?.publicId) {
+            void deleteFromCloudinary(p.publicId, "raw");
+          }
+        }
       }
     }
     const oldMembers = await getChannelMemberUsers(ch).catch(() => []);
@@ -887,12 +896,56 @@ async function publishChannelMessage({
   return formattedMsg;
 }
 
-// Serve uploaded chat files (restores automatically from MongoDB GridFS backup if disk reset)
+// Serve uploaded chat files (streams multi-part Cloudinary files cleanly, or restores from MongoDB GridFS if unmigrated)
 chatRouter.get("/files/:filename", async (req, res, next) => {
   try {
     const safeName = path.basename(req.params.filename || "");
+    if (!safeName) return res.status(404).json({ error: "Chat file not found" });
+
+    // 1. Check if attachment is stored in Cloudinary multi-part chunks (> 9.2 MB raw PDFs/ZIPs) or CDN URL
+    const ownerMsg = await ChatMessage.findOne(
+      {
+        $or: [
+          { "attachments.storedName": safeName },
+          { "attachments.url": { $regex: safeName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") } },
+        ],
+      },
+      { attachments: 1 }
+    ).lean();
+
+    if (ownerMsg) {
+      const matchedAtt = (ownerMsg.attachments || []).find(
+        (a) => a?.storedName === safeName || String(a?.url || "").includes(safeName)
+      );
+      if (matchedAtt && Array.isArray(matchedAtt.cloudinaryParts) && matchedAtt.cloudinaryParts.length > 0) {
+        const dlName = path.basename(String(req.query.name || matchedAtt.originalName || safeName));
+        res.setHeader("Content-Type", matchedAtt.mimeType || "application/octet-stream");
+        if (matchedAtt.sizeBytes > 0) {
+          res.setHeader("Content-Length", String(matchedAtt.sizeBytes));
+        }
+        res.setHeader(
+          "Content-Disposition",
+          `${req.query.download === "1" ? "attachment" : "inline"}; filename="${dlName.replace(/"/g, "")}"`
+        );
+        for (const part of matchedAtt.cloudinaryParts) {
+          if (!part?.url) continue;
+          const partRes = await fetch(part.url, { signal: AbortSignal.timeout(90000) });
+          if (!partRes.ok) {
+            if (!res.headersSent) return res.status(502).json({ error: "Failed to stream cloud file part" });
+            break;
+          }
+          const buf = Buffer.from(await partRes.arrayBuffer());
+          res.write(buf);
+        }
+        return res.end();
+      }
+      if (matchedAtt?.url && /^https?:\/\//i.test(matchedAtt.url)) {
+        return res.redirect(302, matchedAtt.url);
+      }
+    }
+
     const fullPath = path.join(CHAT_UPLOADS_DIR, safeName);
-    const exists = safeName ? await ensureFileOnDiskFromGridFs("chat_files", safeName, fullPath) : false;
+    const exists = await ensureFileOnDiskFromGridFs("chat_files", safeName, fullPath);
     if (!exists) {
       return res.status(404).json({ error: "Chat file not found" });
     }
@@ -1023,6 +1076,9 @@ chatRouter.delete("/messages/:id", async (req, res, next) => {
         });
         if (!stillUsed) {
           void deleteFromCloudinary(att.cloudinaryPublicId, att.cloudinaryResourceType || "image");
+          for (const p of att?.cloudinaryParts || []) {
+            if (p?.publicId) void deleteFromCloudinary(p.publicId, "raw");
+          }
         }
       }
       if (att?.storedName) {
@@ -1152,6 +1208,7 @@ chatRouter.post("/messages/:id/forward", async (req, res, next) => {
         sizeBytes: Number(a.sizeBytes) || 0,
         cloudinaryPublicId: a.cloudinaryPublicId || "",
         cloudinaryResourceType: a.cloudinaryResourceType || "",
+        cloudinaryParts: Array.isArray(a.cloudinaryParts) ? a.cloudinaryParts : [],
       }));
 
       const posted = await publishChannelMessage({
@@ -1311,8 +1368,16 @@ chatRouter.post("/channels/:id/upload", uploadChatFiles.array("files", 10), asyn
         let finalUrl = `/api/chat/files/${encodeURIComponent(f.filename)}`;
         let cloudId = "";
         let cloudType = "";
+        let cloudParts = [];
 
-        if (up.ok && up.secureUrl) {
+        if (up.ok && up.isMultipart && Array.isArray(up.parts) && up.parts.length > 0) {
+          cloudParts = up.parts;
+          cloudId = up.parts[0]?.publicId || "";
+          cloudType = "raw";
+          try {
+            if (f.path && fs.existsSync(f.path)) fs.unlinkSync(f.path);
+          } catch {}
+        } else if (up.ok && up.secureUrl) {
           finalUrl = up.secureUrl;
           cloudId = up.publicId || "";
           cloudType = up.resourceType || "";
@@ -1325,6 +1390,7 @@ chatRouter.post("/channels/:id/upload", uploadChatFiles.array("files", 10), asyn
             originalName: f.originalname || f.filename,
             mimeType: f.mimetype || "application/octet-stream",
           });
+          void checkAndAutoOffloadAtThreshold({ thresholdPct: 80, reason: "upload_fallback" });
         }
 
         return {
@@ -1337,6 +1403,7 @@ chatRouter.post("/channels/:id/upload", uploadChatFiles.array("files", 10), asyn
           sizeBytes: Number(f.size) || 0,
           cloudinaryPublicId: cloudId,
           cloudinaryResourceType: cloudType,
+          cloudinaryParts: cloudParts,
         };
       })
     );

@@ -3,6 +3,7 @@ import { Client, Post, Task, TaskReminder, Workflow } from "../models/index.js";
 import { dispatchPostPublish } from "./publishers/index.js";
 import { sendApprovalReminder } from "./notifications.js";
 import { createAndPushNotifications, emitWorkspaceUpdate, pushToUsers } from "./realtime.js";
+import { checkAndAutoOffloadAtThreshold } from "./cloudinaryStorage.js";
 
 const inProgress = new Set();
 
@@ -17,6 +18,7 @@ const schedulerState = {
 
 let timerHandle = null;
 let reminderTimerHandle = null;
+let storageWatchdogHandle = null;
 let dailyCronTask = null;
 
 export async function runTaskReminderCheck() {
@@ -180,6 +182,13 @@ export function startScheduler() {
     });
   }, 5000);
 
+  // Automatic MongoDB 80% threshold watchdog: shifts media/logs to Cloudinary every 5 minutes
+  storageWatchdogHandle = setInterval(() => {
+    checkAndAutoOffloadAtThreshold({ thresholdPct: 80, reason: "scheduler_watchdog" }).catch((err) => {
+      console.error("[Storage Watchdog error]", err);
+    });
+  }, 5 * 60 * 1000);
+
   setTimeout(() => {
     runSchedulerTick().catch(() => {});
     runTaskReminderCheck().catch(() => {});
@@ -194,6 +203,7 @@ export function stopScheduler() {
   schedulerState.running = false;
   if (timerHandle) clearInterval(timerHandle);
   if (reminderTimerHandle) clearInterval(reminderTimerHandle);
+  if (storageWatchdogHandle) clearInterval(storageWatchdogHandle);
   if (dailyCronTask) dailyCronTask.stop();
 }
 

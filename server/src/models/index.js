@@ -567,6 +567,10 @@ const ChatAttachmentSchema = new Schema(
     sizeBytes: { type: Number, default: 0 },
     cloudinaryPublicId: { type: String, default: "" },
     cloudinaryResourceType: { type: String, default: "" },
+    cloudinaryParts: {
+      type: [{ url: String, publicId: String, bytes: Number }],
+      default: [],
+    },
   },
   { _id: false }
 );

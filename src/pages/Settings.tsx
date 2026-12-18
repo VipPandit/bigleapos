@@ -600,8 +600,8 @@ export function Settings() {
 
       <Card>
         <CardHeader
-          title="Cloudinary Storage & Zero-Loss Migration"
-          subtitle="New chat images, videos, logos & AI media auto-upload to Cloudinary; migrate existing MongoDB files safely here"
+          title="Cloudinary Storage & Auto-Offload Watchdog"
+          subtitle="New chat images, videos, logos & AI media auto-upload to Cloudinary; if MongoDB Atlas reaches 80%, files & old logs auto-offload to Cloudinary"
           action={
             <Button size="sm" variant="secondary" icon={RefreshCw} onClick={refreshCloudStatus} disabled={cloudLoading}>
               {cloudLoading ? "Checking..." : "Refresh Storage"}
@@ -615,11 +615,11 @@ export function Settings() {
                 <div className="flex items-center gap-2">
                   <Database className="h-4 w-4 text-violet-600" />
                   <span className="text-[11px] font-bold uppercase text-slate-700">
-                    MongoDB Atlas Storage (Text Only Target • 512 MB Free Limit)
+                    MongoDB Atlas Storage (512 MB Free Limit • Auto-Offload at ≥ 80%)
                   </span>
                 </div>
                 <span className="font-bold text-slate-900">
-                  {formatStorageBytes(cloudStatus.mongoStats.totalUsedBytes)} / 512 MB (
+                  {formatStorageBytes(cloudStatus.mongoStats.effectiveUsedBytes || cloudStatus.mongoStats.totalUsedBytes)} / 512 MB (
                   {cloudStatus.mongoStats.usedPct}%)
                 </span>
               </div>

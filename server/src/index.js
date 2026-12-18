@@ -22,6 +22,7 @@ import { GENERATED_IMAGES_DIR } from "./services/aiAgents.js";
 import { verifyApprovalToken } from "./services/notifications.js";
 import { ensureFileOnDiskFromGridFs } from "./services/gridfsBackup.js";
 import {
+  checkAndAutoOffloadAtThreshold,
   ensureCloudinaryMigratedInBackground,
   getCloudinaryConfig,
   getGridFsStorageSummary,
@@ -111,6 +112,10 @@ export function createApp() {
         mongoStorageSizeMb: toMb(mongoStats.storageSizeBytes),
         mongoIndexMb: toMb(mongoStats.indexSizeBytes),
         mongoTotalUsedMb: toMb(mongoStats.totalUsedBytes),
+        mongoEffectiveUsedMb: toMb(mongoStats.effectiveUsedBytes || mongoStats.totalUsedBytes),
+        mongoUsedPct: mongoStats.usedPct ?? 0,
+        mongoDataUsedPct: mongoStats.dataUsedPct ?? 0,
+        mongoAllocatedPct: mongoStats.allocatedPct ?? 0,
         mediaGridFsMb: toMb(mongoStats.mediaGridFsBytes),
         textAndAppMb: toMb(mongoStats.textAndAppBytes),
         gridfsFiles: gridfs.totalFiles || 0,
@@ -229,9 +234,9 @@ export async function startServer({ mongoUri = MONGODB_URI, port = PORT } = {}) 
     console.log(`[Big Leap OS Backend] listening on http://localhost:${port}`);
     startScheduler();
     console.log(`[Big Leap OS Scheduler] active (polling every 15s for due scheduled posts)`);
-    // Delay background migration briefly so Render's startup /api/health checks turn green immediately
+    // Delay background migration & 80% auto-offload check briefly so Render startup /api/health passes fast
     setTimeout(() => {
-      void ensureCloudinaryMigratedInBackground({ reason: "startup" });
+      void checkAndAutoOffloadAtThreshold({ thresholdPct: 80, reason: "startup" });
     }, 15000);
   });
 
@@ -244,6 +249,12 @@ export async function startServer({ mongoUri = MONGODB_URI, port = PORT } = {}) 
   };
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
+  process.on("unhandledRejection", (reason) => {
+    console.error("[Unhandled Promise Rejection]", reason?.message || reason);
+  });
+  process.on("uncaughtException", (err) => {
+    console.error("[Uncaught Exception]", err?.message || err);
+  });
 
   return server;
 }
