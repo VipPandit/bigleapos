@@ -249,6 +249,74 @@ export async function uploadToCloudinary({
   }
 }
 
+export async function fetchCloudinaryResponse({ url = "", publicId = "", resourceType = "" } = {}) {
+  const cleanUrl = String(url || "").trim();
+  if (cleanUrl) {
+    try {
+      const directRes = await fetch(cleanUrl, { signal: AbortSignal.timeout(90000) });
+      if (directRes.ok) return directRes;
+    } catch {
+      // fall through to signed Cloudinary download URL
+    }
+  }
+
+  const cfg = await getCloudinaryConfig();
+  if (!cfg.configured) return null;
+
+  const urlMatch = cleanUrl.match(
+    /res\.cloudinary\.com\/[^/]+\/(image|video|raw)\/(?:upload|private|authenticated)\/(?:v\d+\/)?([^?#]+)/i
+  );
+  const resolvedType = resourceType || urlMatch?.[1] || "raw";
+  let resolvedPublicId = String(publicId || "").trim();
+  let resolvedFormat = "";
+
+  if (!resolvedPublicId && urlMatch?.[2]) {
+    resolvedPublicId = decodeURIComponent(urlMatch[2]);
+  }
+  if (!resolvedPublicId) return null;
+
+  if (resolvedType !== "raw") {
+    const ext = path.extname(resolvedPublicId);
+    if (ext) {
+      resolvedFormat = ext.slice(1).toLowerCase();
+      resolvedPublicId = resolvedPublicId.slice(0, -ext.length);
+    } else if (urlMatch?.[2]) {
+      const urlExt = path.extname(decodeURIComponent(urlMatch[2]));
+      if (urlExt) resolvedFormat = urlExt.slice(1).toLowerCase();
+    }
+  }
+
+  for (const deliveryType of ["upload", "authenticated", "private"]) {
+    const timestamp = Math.floor(Date.now() / 1000);
+    const params = {
+      public_id: resolvedPublicId,
+      timestamp,
+      type: deliveryType,
+    };
+    if (resolvedFormat) params.format = resolvedFormat;
+    const signature = signCloudinaryParams(params, cfg.apiSecret);
+
+    const qs = new URLSearchParams({
+      api_key: cfg.apiKey,
+      public_id: resolvedPublicId,
+      timestamp: String(timestamp),
+      type: deliveryType,
+      signature,
+    });
+    if (resolvedFormat) qs.set("format", resolvedFormat);
+
+    try {
+      const signedRes = await fetch(
+        `https://api.cloudinary.com/v1_1/${cfg.cloudName}/${resolvedType}/download?${qs.toString()}`,
+        { signal: AbortSignal.timeout(90000) }
+      );
+      if (signedRes.ok) return signedRes;
+    } catch {}
+  }
+
+  return null;
+}
+
 export async function deleteFromCloudinary(publicId, resourceType = "image") {
   if (!publicId) return false;
   const cfg = await getCloudinaryConfig();
@@ -853,6 +921,7 @@ export async function migrateGridFsToCloudinary({ cleanGridFsAfter = false } = {
       let dirty = false;
       const migratedNamesInMsg = [];
       for (const att of msg.attachments || []) {
+        if (Array.isArray(att?.cloudinaryParts) && att.cloudinaryParts.length > 0) continue;
         const m = String(att?.url || "").match(/\/api\/chat\/files\/([^/?#]+)/);
         if (!m) continue;
         const rawTail = m[1];
@@ -1113,7 +1182,17 @@ export async function migrateGridFsToCloudinary({ cleanGridFsAfter = false } = {
         const keepIds = [];
         for (const f of entries) {
           if (f?.filename && stillNeededNamesSet.has(f.filename)) {
-            keepIds.push(f._id);
+            const hasFirstChunk = await db
+              .collection(`${bucketName}.chunks`)
+              .findOne({ files_id: f._id, n: 0 }, { projection: { _id: 1 } })
+              .catch(() => null);
+            if (hasFirstChunk) {
+              keepIds.push(f._id);
+            } else {
+              // Incomplete/corrupt GridFS entry missing chunk 0 cannot ever be read; reclaim locked space
+              await deleteGridFsFiles(bucketName, { _id: f._id });
+              summary.freedGridFsEntries += 1;
+            }
           } else if (f?.filename) {
             await deleteGridFsFiles(bucketName, { _id: f._id });
             summary.freedGridFsEntries += 1;

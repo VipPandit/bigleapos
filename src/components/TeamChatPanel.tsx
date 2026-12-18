@@ -964,11 +964,7 @@ export function TeamChatPanel({
       a.remove();
       setTimeout(() => URL.revokeObjectURL(objUrl), 1500);
     } catch (err: any) {
-      if (/^https?:\/\//i.test(dlUrl)) {
-        window.open(dlUrl, "_blank", "noopener,noreferrer");
-      } else {
-        setChatError(err?.message || "Could not download file");
-      }
+      setChatError(err?.message || "Could not download file");
     } finally {
       setDownloadingId("");
     }
@@ -2177,12 +2173,13 @@ export function TeamChatPanel({
                       <div className="space-y-2">
                         {atts.map((att: any) => {
                           const srcUrl = withAuthToken(att.url);
-                          const isExternalUrl = /^https?:\/\//i.test(String(att.url || ""));
-                          const dlUrl = isExternalUrl
-                            ? String(att.url)
-                            : `${srcUrl}${srcUrl.includes("?") ? "&" : "?"}download=1&name=${encodeURIComponent(
-                                att.originalName || "file"
-                              )}`;
+                          const dlUrl = withAuthToken(
+                            `/api/chat/download?messageId=${encodeURIComponent(m.id || "")}&attId=${encodeURIComponent(
+                              att.id || ""
+                            )}&filename=${encodeURIComponent(att.storedName || "")}&name=${encodeURIComponent(
+                              att.originalName || "file"
+                            )}&download=1`
+                          );
                           const isBroken = Boolean(brokenMediaIds[att.id]);
                           if (att.kind === "image") {
                             return (

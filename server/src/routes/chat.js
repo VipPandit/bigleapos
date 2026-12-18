@@ -27,6 +27,7 @@ import {
 import {
   checkAndAutoOffloadAtThreshold,
   deleteFromCloudinary,
+  fetchCloudinaryResponse,
   uploadToCloudinary,
 } from "../services/cloudinaryStorage.js";
 
@@ -896,64 +897,187 @@ async function publishChannelMessage({
   return formattedMsg;
 }
 
-// Serve uploaded chat files (streams multi-part Cloudinary files cleanly, or restores from MongoDB GridFS if unmigrated)
+async function streamResolvedChatAttachment({ res, att, safeName = "", forceDownload = false, requestedName = "" }) {
+  const dlName = path.basename(String(requestedName || att?.originalName || safeName || "file")).replace(/"/g, "");
+  const disposition = `${forceDownload ? "attachment" : "inline"}; filename="${dlName}"`;
+
+  if (att && Array.isArray(att.cloudinaryParts) && att.cloudinaryParts.length > 0) {
+    res.setHeader("Content-Type", att.mimeType || "application/octet-stream");
+    if (att.sizeBytes > 0) res.setHeader("Content-Length", String(att.sizeBytes));
+    res.setHeader("Content-Disposition", disposition);
+    for (const part of att.cloudinaryParts) {
+      if (!part?.url) continue;
+      const partRes = await fetchCloudinaryResponse({
+        url: part.url,
+        publicId: part.publicId || "",
+        resourceType: "raw",
+      });
+      if (!partRes) {
+        if (!res.headersSent) {
+          res.status(502).json({ error: "Failed to stream cloud file part" });
+        } else {
+          res.end();
+        }
+        return true;
+      }
+      const buf = Buffer.from(await partRes.arrayBuffer());
+      res.write(buf);
+    }
+    res.end();
+    return true;
+  }
+
+  if (att?.url && /^https?:\/\//i.test(att.url)) {
+    const remoteRes = await fetchCloudinaryResponse({
+      url: att.url,
+      publicId: att.cloudinaryPublicId || "",
+      resourceType: att.cloudinaryResourceType || "",
+    });
+    if (remoteRes) {
+      const buf = Buffer.from(await remoteRes.arrayBuffer());
+      res.setHeader("Content-Type", att.mimeType || remoteRes.headers.get("content-type") || "application/octet-stream");
+      res.setHeader("Content-Length", String(buf.length));
+      res.setHeader("Content-Disposition", disposition);
+      res.send(buf);
+      return true;
+    }
+    if (!forceDownload) {
+      res.redirect(302, att.url);
+      return true;
+    }
+  }
+
+  const candidates = Array.from(
+    new Set(
+      [att?.storedName, safeName, safeName ? decodeURIComponentSafe(safeName) : ""]
+        .map((v) => (v ? path.basename(String(v)) : ""))
+        .filter(Boolean)
+    )
+  );
+  for (const candidate of candidates) {
+    const fullPath = path.join(CHAT_UPLOADS_DIR, candidate);
+    const exists = await ensureFileOnDiskFromGridFs("chat_files", candidate, fullPath);
+    if (exists) {
+      if (forceDownload) {
+        res.download(fullPath, dlName);
+      } else {
+        res.sendFile(fullPath);
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+function decodeURIComponentSafe(val = "") {
+  try {
+    return decodeURIComponent(val);
+  } catch {
+    return val;
+  }
+}
+
+// Universal authenticated attachment download endpoint (works for Cloudinary, signed PDF/ZIP, multi-part & GridFS files)
+chatRouter.get("/download", async (req, res, next) => {
+  try {
+    const messageId = String(req.query.messageId || "").trim();
+    const attId = String(req.query.attId || "").trim();
+    const rawFile = String(req.query.filename || "").trim();
+    const safeName = rawFile ? path.basename(rawFile) : "";
+    const forceDownload = req.query.download !== "0";
+
+    let ownerMsg = null;
+    if (messageId) {
+      ownerMsg = await ChatMessage.findOne({ id: messageId }).lean();
+    }
+    if (!ownerMsg && safeName) {
+      const escaped = safeName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const escapedEnc = encodeURIComponent(safeName).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      ownerMsg = await ChatMessage.findOne(
+        {
+          $or: [
+            { "attachments.storedName": safeName },
+            { "attachments.url": { $regex: `${escaped}|${escapedEnc}` } },
+          ],
+        },
+        { channelId: 1, attachments: 1 }
+      ).lean();
+    }
+
+    if (ownerMsg?.channelId) {
+      const ch = await ChatChannel.findOne({ id: ownerMsg.channelId }).lean();
+      if (ch && !(await canUserAccessChannel(req.user, ch))) {
+        return res.status(403).json({ error: "Access denied for this attachment" });
+      }
+    }
+
+    const matchedAtt = ownerMsg
+      ? (ownerMsg.attachments || []).find(
+          (a) =>
+            (attId && a?.id === attId) ||
+            (safeName &&
+              (a?.storedName === safeName ||
+                String(a?.url || "").includes(safeName) ||
+                String(a?.url || "").includes(encodeURIComponent(safeName))))
+        ) || (ownerMsg.attachments || [])[0]
+      : null;
+
+    const served = await streamResolvedChatAttachment({
+      res,
+      att: matchedAtt,
+      safeName: matchedAtt?.storedName || safeName,
+      forceDownload,
+      requestedName: String(req.query.name || matchedAtt?.originalName || safeName || "file"),
+    });
+    if (!served) {
+      return res.status(404).json({ error: "Chat file not found" });
+    }
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Serve uploaded chat files (streams Cloudinary/signed/multi-part files cleanly, or restores from MongoDB GridFS)
 chatRouter.get("/files/:filename", async (req, res, next) => {
   try {
     const safeName = path.basename(req.params.filename || "");
     if (!safeName) return res.status(404).json({ error: "Chat file not found" });
 
-    // 1. Check if attachment is stored in Cloudinary multi-part chunks (> 9.2 MB raw PDFs/ZIPs) or CDN URL
+    const decoded = decodeURIComponentSafe(safeName);
+    const escaped = safeName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const escapedDec = decoded.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
     const ownerMsg = await ChatMessage.findOne(
       {
         $or: [
           { "attachments.storedName": safeName },
-          { "attachments.url": { $regex: safeName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") } },
+          { "attachments.storedName": decoded },
+          { "attachments.url": { $regex: `${escaped}|${escapedDec}` } },
         ],
       },
       { attachments: 1 }
     ).lean();
 
-    if (ownerMsg) {
-      const matchedAtt = (ownerMsg.attachments || []).find(
-        (a) => a?.storedName === safeName || String(a?.url || "").includes(safeName)
-      );
-      if (matchedAtt && Array.isArray(matchedAtt.cloudinaryParts) && matchedAtt.cloudinaryParts.length > 0) {
-        const dlName = path.basename(String(req.query.name || matchedAtt.originalName || safeName));
-        res.setHeader("Content-Type", matchedAtt.mimeType || "application/octet-stream");
-        if (matchedAtt.sizeBytes > 0) {
-          res.setHeader("Content-Length", String(matchedAtt.sizeBytes));
-        }
-        res.setHeader(
-          "Content-Disposition",
-          `${req.query.download === "1" ? "attachment" : "inline"}; filename="${dlName.replace(/"/g, "")}"`
-        );
-        for (const part of matchedAtt.cloudinaryParts) {
-          if (!part?.url) continue;
-          const partRes = await fetch(part.url, { signal: AbortSignal.timeout(90000) });
-          if (!partRes.ok) {
-            if (!res.headersSent) return res.status(502).json({ error: "Failed to stream cloud file part" });
-            break;
-          }
-          const buf = Buffer.from(await partRes.arrayBuffer());
-          res.write(buf);
-        }
-        return res.end();
-      }
-      if (matchedAtt?.url && /^https?:\/\//i.test(matchedAtt.url)) {
-        return res.redirect(302, matchedAtt.url);
-      }
-    }
+    const matchedAtt = ownerMsg
+      ? (ownerMsg.attachments || []).find(
+          (a) =>
+            a?.storedName === safeName ||
+            a?.storedName === decoded ||
+            String(a?.url || "").includes(safeName) ||
+            String(a?.url || "").includes(decoded)
+        )
+      : null;
 
-    const fullPath = path.join(CHAT_UPLOADS_DIR, safeName);
-    const exists = await ensureFileOnDiskFromGridFs("chat_files", safeName, fullPath);
-    if (!exists) {
+    const served = await streamResolvedChatAttachment({
+      res,
+      att: matchedAtt,
+      safeName,
+      forceDownload: req.query.download === "1",
+      requestedName: String(req.query.name || matchedAtt?.originalName || safeName),
+    });
+    if (!served) {
       return res.status(404).json({ error: "Chat file not found" });
     }
-    if (req.query.download === "1") {
-      const dlName = path.basename(String(req.query.name || safeName));
-      return res.download(fullPath, dlName);
-    }
-    res.sendFile(fullPath);
   } catch (err) {
     next(err);
   }
