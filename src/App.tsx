@@ -151,8 +151,12 @@ export default function App() {
 
   if (checkingAuth) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center text-sm text-slate-500">
-        Loading Big Leap OS...
+      <div className="min-h-screen bg-[#f6f8fc] flex flex-col items-center justify-center gap-3 p-6">
+        <div className="h-11 w-11 rounded-2xl bg-gradient-to-br from-violet-600 to-indigo-600 flex items-center justify-center shadow-lg shadow-indigo-500/25 animate-pulse">
+          <span className="text-white font-black text-lg">B</span>
+        </div>
+        <div className="text-sm font-semibold text-slate-700 tracking-tight">Big Leap OS</div>
+        <div className="text-xs text-slate-400">Preparing your workspace...</div>
       </div>
     );
   }
@@ -193,7 +197,7 @@ export default function App() {
 
   return (
     <ChatProvider user={user} onOpenPmTasks={openProjectManagement}>
-      <div className="flex min-h-screen bg-slate-50 text-slate-900">
+      <div className="flex min-h-screen bg-[#f6f8fc] text-slate-900">
         <Sidebar
           current={activePage}
           onNavigate={setPage}
@@ -210,8 +214,9 @@ export default function App() {
             onLogout={handleLogout}
             onOpenProjectManagement={openProjectManagement}
             onOpenMobileMenu={() => setMobileMenuOpen(true)}
+            onNavigate={setPage}
           />
-          <main className="flex-1 min-w-0">
+          <main key={activePage} className="flex-1 min-w-0 animate-ui-in">
             {activePage === "dashboard" && (
               <Dashboard
                 user={user}

@@ -1,13 +1,32 @@
-import { useEffect, useState } from "react";
-import { AlarmClock, Bell, Search, LogOut, User, Shield, Menu, AlertTriangle, CheckCircle2, Clock, Sparkles, FolderKanban, KeyRound } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AlarmClock, Bell, Search, LogOut, User, Shield, Menu, AlertTriangle, CheckCircle2, Clock, Sparkles, FolderKanban, KeyRound, ArrowRight } from "lucide-react";
 import { api } from "../lib/api";
 import { useOptionalTeamChat } from "../context/ChatContext";
 import { AccountProfileModal } from "./AccountProfileModal";
+import type { PageKey } from "./Sidebar";
 import {
   getChromeNotifStatus,
   requestChromeNotifPermission,
   triggerChromeOsNotification,
 } from "../lib/chromeNotifications";
+
+const QUICK_JUMP_ITEMS: { key: PageKey | "pm"; label: string; hint: string; adminOnly?: boolean }[] = [
+  { key: "dashboard", label: "Dashboard", hint: "Overview & recent activity" },
+  { key: "clients", label: "Brands & Projects", hint: "Brand workspaces, logos & posts" },
+  { key: "pm", label: "Project Management", hint: "Tasks, work hours & team workload" },
+  { key: "calendar", label: "Content Calendar", hint: "Monthly & weekly schedule" },
+  { key: "approvals", label: "Approvals", hint: "Reviews & client sign-offs" },
+  { key: "team-chat", label: "Team Chat", hint: "Project channels & direct messages" },
+  { key: "media", label: "Media Library", hint: "Images, videos & AI creatives" },
+  { key: "reels", label: "Reel Planner", hint: "Hooks, scripts & AI reels" },
+  { key: "publishing", label: "Auto-Scheduler", hint: "Multi-platform queue" },
+  { key: "pipeline", label: "Kanban Board", hint: "Content pipeline stages" },
+  { key: "tasks", label: "Tasks", hint: "Deadlines & assignments" },
+  { key: "analytics", label: "Reports & Analytics", hint: "Growth metrics" },
+  { key: "cliq", label: "Bot Commands", hint: "Cliq command center" },
+  { key: "users", label: "Team & Access", hint: "Manage team members", adminOnly: true },
+  { key: "settings", label: "Settings & API Keys", hint: "SMTP, Cloudinary & AI keys", adminOnly: true },
+];
 
 export function Header({
   title,
@@ -16,6 +35,7 @@ export function Header({
   onLogout,
   onOpenProjectManagement,
   onOpenMobileMenu,
+  onNavigate,
 }: {
   title: string;
   subtitle?: string;
@@ -23,6 +43,7 @@ export function Header({
   onLogout?: () => void;
   onOpenProjectManagement?: () => void;
   onOpenMobileMenu?: () => void;
+  onNavigate?: (key: PageKey) => void;
 }) {
   const isAdmin = user?.role === "super_admin" || user?.role === "admin";
   const roleLabel =
@@ -36,26 +57,60 @@ export function Header({
   const [notifs, setNotifs] = useState<any[]>([]);
   const [chromeStatus, setChromeStatus] = useState(() => getChromeNotifStatus());
   const [profileOpen, setProfileOpen] = useState(false);
+  const [jumpQuery, setJumpQuery] = useState("");
+  const [jumpOpen, setJumpOpen] = useState(false);
+  const jumpInputRef = useRef<HTMLInputElement | null>(null);
   const chat = useOptionalTeamChat();
   const activeRemindersCount = (chat?.reminders || []).filter((r) => r.status !== "done").length;
 
   useEffect(() => {
-    api.getNotifications().then((r) => setNotifs(r.notifications || [])).catch(() => {});
     const refresh = () => {
       api.getNotifications().then((r) => setNotifs(r.notifications || [])).catch(() => {});
     };
+    refresh();
     window.addEventListener("bigleap:notification", refresh);
     return () => window.removeEventListener("bigleap:notification", refresh);
-  }, [title]);
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        jumpInputRef.current?.focus();
+        setJumpOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const jumpResults = useMemo(() => {
+    const q = jumpQuery.trim().toLowerCase();
+    return QUICK_JUMP_ITEMS.filter((item) => {
+      if (item.adminOnly && !isAdmin) return false;
+      if (!q) return true;
+      return item.label.toLowerCase().includes(q) || item.hint.toLowerCase().includes(q);
+    }).slice(0, 7);
+  }, [jumpQuery, isAdmin]);
+
+  function handleSelectJump(key: PageKey | "pm") {
+    setJumpOpen(false);
+    setJumpQuery("");
+    if (key === "pm") {
+      onOpenProjectManagement?.();
+    } else {
+      onNavigate?.(key);
+    }
+  }
 
   return (
-    <header className="bg-white border-b border-slate-200 px-4 md:px-8 py-4 sticky top-0 z-20">
+    <header className="bg-white/85 backdrop-blur-md border-b border-slate-200/80 px-4 md:px-7 py-3 sticky top-0 z-20">
       <div className="flex items-center justify-between gap-4">
         <div className="flex items-center gap-3 min-w-0">
           {onOpenMobileMenu && (
             <button
               onClick={onOpenMobileMenu}
-              className="lg:hidden p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
+              className="lg:hidden p-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 cursor-pointer"
               aria-label="Open menu"
             >
               <Menu className="h-5 w-5" />
@@ -63,10 +118,10 @@ export function Header({
           )}
           <div className="min-w-0">
             <h1 className="text-lg md:text-xl font-bold text-slate-900 tracking-tight truncate">{title}</h1>
-            {subtitle && <p className="text-xs md:text-sm text-slate-500 mt-0.5 truncate">{subtitle}</p>}
+            {subtitle && <p className="text-xs text-slate-500 mt-0.5 truncate">{subtitle}</p>}
           </div>
         </div>
-        <div className="flex items-center gap-2 md:gap-3 shrink-0">
+        <div className="flex items-center gap-2 md:gap-2.5 shrink-0">
           {onOpenProjectManagement && (
             <a
               href="/projectmanagament"
@@ -74,18 +129,63 @@ export function Header({
                 e.preventDefault();
                 onOpenProjectManagement();
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 hover:bg-emerald-100 text-xs font-bold transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200/90 text-emerald-700 hover:bg-emerald-100/80 text-xs font-semibold transition-all shadow-2xs"
             >
               <FolderKanban className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Project Management</span>
             </a>
           )}
           <div className="relative hidden md:block">
-            <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
-              placeholder="Search brands, posts, tasks..."
-              className="pl-9 pr-4 py-2 w-64 rounded-lg bg-slate-100 border-transparent focus:bg-white focus:border-violet-300 focus:ring-2 focus:ring-violet-100 outline-none text-sm transition-all"
+              ref={jumpInputRef}
+              value={jumpQuery}
+              onFocus={() => setJumpOpen(true)}
+              onBlur={() => setTimeout(() => setJumpOpen(false), 160)}
+              onChange={(e) => {
+                setJumpQuery(e.target.value);
+                setJumpOpen(true);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  setJumpOpen(false);
+                  jumpInputRef.current?.blur();
+                } else if (e.key === "Enter" && jumpResults.length > 0) {
+                  e.preventDefault();
+                  handleSelectJump(jumpResults[0].key);
+                }
+              }}
+              placeholder="Quick jump (Ctrl+K)..."
+              className="pl-8 pr-3 py-1.5 w-56 focus:w-64 rounded-xl bg-slate-100/85 border border-transparent focus:bg-white focus:border-violet-300 focus:ring-2 focus:ring-violet-100 outline-none text-xs transition-all"
             />
+            {jumpOpen && jumpResults.length > 0 && (
+              <div className="absolute right-0 mt-2 w-72 bg-white rounded-2xl border border-slate-200 shadow-xl z-40 overflow-hidden animate-ui-in">
+                <div className="px-3 py-2 border-b border-slate-100 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Quick Navigation
+                </div>
+                <div className="p-1.5 space-y-0.5 max-h-72 overflow-y-auto">
+                  {jumpResults.map((item) => (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        handleSelectJump(item.key);
+                      }}
+                      className="w-full flex items-center justify-between px-2.5 py-2 rounded-xl hover:bg-violet-50 text-left transition-colors cursor-pointer group"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-800 group-hover:text-violet-700 truncate">
+                          {item.label}
+                        </div>
+                        <div className="text-[11px] text-slate-400 truncate">{item.hint}</div>
+                      </div>
+                      <ArrowRight className="h-3.5 w-3.5 text-slate-300 group-hover:text-violet-500 shrink-0" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
           {chat && (
             <button

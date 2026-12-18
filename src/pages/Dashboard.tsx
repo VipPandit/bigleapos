@@ -18,6 +18,10 @@ const QUICK_STEPS = [
   { step: "5", title: "Approve & Post", desc: "Review & auto-publish", icon: Send },
 ];
 
+// Instant memory cache so switching back to Home paints in 0ms while refreshing silently
+let cachedDashboardData: any = null;
+let cachedCloudStatus: any = null;
+
 export function Dashboard({
   user,
   onOpenProject,
@@ -31,8 +35,8 @@ export function Dashboard({
   onOpenProjectManagement?: () => void;
   onOpenSettings?: () => void;
 }) {
-  const [data, setData] = useState<any>(null);
-  const [cloudStatus, setCloudStatus] = useState<any>(null);
+  const [data, setData] = useState<any>(() => cachedDashboardData);
+  const [cloudStatus, setCloudStatus] = useState<any>(() => cachedCloudStatus);
   const [migratingCloud, setMigratingCloud] = useState(false);
   const [migrationMsg, setMigrationMsg] = useState<string | null>(null);
   const isAdmin = user?.role === "super_admin" || user?.role === "admin";
@@ -41,19 +45,32 @@ export function Dashboard({
     if (!isAdmin) return;
     try {
       const st = await api.getCloudinaryStatus();
+      cachedCloudStatus = st;
       setCloudStatus(st);
     } catch {}
   }
 
   useEffect(() => {
-    api.getDashboard().then(setData).catch(() => {});
+    api
+      .getDashboard()
+      .then((res) => {
+        cachedDashboardData = res;
+        setData(res);
+      })
+      .catch(() => {});
     if (isAdmin) {
       refreshStorage();
     }
   }, [isAdmin]);
 
   useWorkspaceSync(["*"], () => {
-    api.getDashboard().then(setData).catch(() => {});
+    api
+      .getDashboard()
+      .then((res) => {
+        cachedDashboardData = res;
+        setData(res);
+      })
+      .catch(() => {});
     if (isAdmin) void refreshStorage();
   });
 
@@ -100,6 +117,7 @@ export function Dashboard({
     }
   }
 
+  const isInitialLoading = data === null;
   const stats = data?.stats || {
     activeClients: 0,
     contentThisMonth: 0,
@@ -112,18 +130,24 @@ export function Dashboard({
   const recentPosts = data?.recentPosts || [];
 
   return (
-    <div className="p-6 md:p-8 space-y-6 max-w-7xl mx-auto">
-      {/* Simple Welcome Banner + Direct Action */}
-      <div className="rounded-2xl bg-gradient-to-br from-violet-600 via-indigo-600 to-blue-700 p-6 text-white flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-bold">Welcome, {user?.name || "Team"}</h2>
-          <p className="text-violet-100 mt-1 text-sm">
-            {isAdmin
+    <div className="p-5 md:p-8 space-y-6 max-w-7xl mx-auto">
+      {/* Welcome Banner + Direct Action */}
+      <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-slate-900 via-indigo-950 to-violet-900 p-6 md:p-7 text-white flex flex-wrap items-center justify-between gap-4 shadow-lg shadow-indigo-950/15 border border-white/10">
+        <div className="relative z-10">
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/10 text-violet-200 text-[11px] font-semibold mb-2 backdrop-blur-xs border border-white/10">
+            <Sparkles className="h-3 w-3" />
+            Workspace Overview
+          </div>
+          <h2 className="text-2xl md:text-[26px] font-bold tracking-tight">Welcome, {user?.name || "Team"}</h2>
+          <p className="text-indigo-200/90 mt-1 text-sm">
+            {isInitialLoading
+              ? "Syncing your projects, approvals and scheduled posts..."
+              : isAdmin
               ? `Currently ${stats.activeClients} project(s), ${stats.pendingClientApprovals} pending approvals, and ${stats.approvedScheduled} scheduled posts.`
               : `You have ${stats.activeClients} assigned project(s) and ${stats.approvedScheduled} scheduled posts.`}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="relative z-10 flex flex-wrap items-center gap-2.5">
           {onOpenProjectManagement && (
             <a
               href="/projectmanagament"
@@ -131,7 +155,7 @@ export function Dashboard({
                 e.preventDefault();
                 onOpenProjectManagement();
               }}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500 text-white font-bold text-sm hover:bg-emerald-600 shadow-sm cursor-pointer"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500 text-white font-semibold text-sm hover:bg-emerald-400 shadow-sm shadow-emerald-950/20 transition-all active:scale-[0.98] cursor-pointer"
             >
               <FolderKanban className="h-4 w-4" />
               Project Management
@@ -140,7 +164,7 @@ export function Dashboard({
           <button
             type="button"
             onClick={() => onGoToProjects?.()}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white text-indigo-700 font-bold text-sm hover:bg-violet-50 shadow-sm cursor-pointer"
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white text-slate-900 font-semibold text-sm hover:bg-indigo-50 shadow-sm transition-all active:scale-[0.98] cursor-pointer"
           >
             Open Projects Workspace
             <ArrowRight className="h-4 w-4" />
@@ -148,10 +172,10 @@ export function Dashboard({
         </div>
       </div>
 
-      {/* Super Clear 5-Step Workflow Guide */}
+      {/* Quick Start 5-Step Workflow Guide */}
       <Card className="p-5">
-        <div className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-3">
-          {/* How It Works — Simple 5-Step Flow (Inside Every Project) */}
+        <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-3">
+          Quick Start Workflow
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           {QUICK_STEPS.map((s) => {
@@ -160,14 +184,14 @@ export function Dashboard({
               <div
                 key={s.step}
                 onClick={() => onGoToProjects?.()}
-                className="rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-violet-50/50 hover:border-violet-300 p-3.5 transition-colors cursor-pointer"
+                className="rounded-xl border border-slate-200/80 bg-slate-50/70 hover:bg-violet-50/60 hover:border-violet-300 hover:-translate-y-0.5 hover:shadow-xs p-3.5 transition-all cursor-pointer group"
               >
                 <div className="flex items-center gap-2 mb-1.5">
                   <span className="h-6 w-6 rounded-full bg-indigo-600 text-white text-xs font-bold flex items-center justify-center shrink-0">
                     {s.step}
                   </span>
                   <Icon className="h-4 w-4 text-indigo-600 shrink-0" />
-                  <span className="text-xs font-bold text-slate-900">{s.title}</span>
+                  <span className="text-xs font-bold text-slate-900 group-hover:text-indigo-700 transition-colors">{s.title}</span>
                 </div>
                 <div className="text-[11px] text-slate-500">{s.desc}</div>
               </div>
@@ -286,40 +310,56 @@ export function Dashboard({
 
       {/* Clean 4 Key Numbers */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card className="p-4 flex items-center gap-3">
-          <div className="h-10 w-10 rounded-xl bg-violet-50 text-violet-600 flex items-center justify-center shrink-0">
+        <Card className="p-4 flex items-center gap-3.5 hover:border-slate-300/80 hover:shadow-md transition-all">
+          <div className="h-11 w-11 rounded-xl bg-violet-50 text-violet-600 flex items-center justify-center shrink-0">
             <Users className="h-5 w-5" />
           </div>
           <div>
-            <div className="text-xs text-slate-500">Projects</div>
-            <div className="text-2xl font-bold text-slate-900">{stats.activeClients}</div>
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Projects</div>
+            {isInitialLoading ? (
+              <div className="h-7 w-12 mt-1 rounded-lg bg-slate-200 animate-pulse" />
+            ) : (
+              <div className="text-2xl font-bold text-slate-900 tabular-nums tracking-tight">{stats.activeClients}</div>
+            )}
           </div>
         </Card>
-        <Card className="p-4 flex items-center gap-3">
-          <div className="h-10 w-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+        <Card className="p-4 flex items-center gap-3.5 hover:border-slate-300/80 hover:shadow-md transition-all">
+          <div className="h-11 w-11 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
             <FileText className="h-5 w-5" />
           </div>
           <div>
-            <div className="text-xs text-slate-500">Total Posts</div>
-            <div className="text-2xl font-bold text-slate-900">{stats.contentThisMonth}</div>
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Total Posts</div>
+            {isInitialLoading ? (
+              <div className="h-7 w-12 mt-1 rounded-lg bg-slate-200 animate-pulse" />
+            ) : (
+              <div className="text-2xl font-bold text-slate-900 tabular-nums tracking-tight">{stats.contentThisMonth}</div>
+            )}
           </div>
         </Card>
-        <Card className="p-4 flex items-center gap-3">
-          <div className="h-10 w-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+        <Card className="p-4 flex items-center gap-3.5 hover:border-slate-300/80 hover:shadow-md transition-all">
+          <div className="h-11 w-11 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
             <Clock className="h-5 w-5" />
           </div>
           <div>
-            <div className="text-xs text-slate-500">Waiting Approval</div>
-            <div className="text-2xl font-bold text-slate-900">{stats.pendingClientApprovals}</div>
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Waiting Approval</div>
+            {isInitialLoading ? (
+              <div className="h-7 w-12 mt-1 rounded-lg bg-slate-200 animate-pulse" />
+            ) : (
+              <div className="text-2xl font-bold text-slate-900 tabular-nums tracking-tight">{stats.pendingClientApprovals}</div>
+            )}
           </div>
         </Card>
-        <Card className="p-4 flex items-center gap-3">
-          <div className="h-10 w-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
+        <Card className="p-4 flex items-center gap-3.5 hover:border-slate-300/80 hover:shadow-md transition-all">
+          <div className="h-11 w-11 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
             <Send className="h-5 w-5" />
           </div>
           <div>
-            <div className="text-xs text-slate-500">Published</div>
-            <div className="text-2xl font-bold text-slate-900">{stats.published}</div>
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Published</div>
+            {isInitialLoading ? (
+              <div className="h-7 w-12 mt-1 rounded-lg bg-slate-200 animate-pulse" />
+            ) : (
+              <div className="text-2xl font-bold text-slate-900 tabular-nums tracking-tight">{stats.published}</div>
+            )}
           </div>
         </Card>
       </div>
@@ -327,32 +367,47 @@ export function Dashboard({
       {/* Projects List + Recent Posts */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card>
-          <CardHeader title="Your Projects" subtitle="" />
-          <div className="p-5 space-y-3">
-            {clients.length === 0 ? (
-              <div className="text-xs text-slate-500 py-6 text-center">No projects yet. Click Open Projects Workspace to add your first brand.</div>
+          <CardHeader title="Your Projects" subtitle="Select a workspace to manage content & schedules" />
+          <div className="p-4 space-y-2.5">
+            {isInitialLoading ? (
+              [1, 2, 3].map((k) => (
+                <div key={k} className="p-3 rounded-xl border border-slate-100 space-y-2 animate-pulse">
+                  <div className="flex items-center gap-2.5">
+                    <div className="h-8 w-8 rounded-lg bg-slate-200" />
+                    <div className="space-y-1.5 flex-1">
+                      <div className="h-3.5 w-32 bg-slate-200 rounded" />
+                      <div className="h-2.5 w-20 bg-slate-100 rounded" />
+                    </div>
+                  </div>
+                  <div className="h-1.5 w-full bg-slate-100 rounded-full" />
+                </div>
+              ))
+            ) : clients.length === 0 ? (
+              <div className="text-xs text-slate-500 py-8 text-center">No projects yet. Click Open Projects Workspace to add your first brand.</div>
             ) : (
               clients.map((c: any) => (
                 <button
                   key={c.id}
                   type="button"
                   onClick={() => onOpenProject?.(c.id)}
-                  className="w-full text-left space-y-1.5 p-2.5 rounded-xl border border-slate-100 hover:border-violet-200 hover:bg-violet-50/30 transition-colors cursor-pointer"
+                  className="w-full text-left space-y-2 p-3 rounded-xl border border-slate-100 hover:border-violet-200 hover:bg-violet-50/40 transition-all cursor-pointer group"
                 >
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2.5">
                       <div
-                        className="h-8 w-8 rounded-lg flex items-center justify-center text-white text-xs font-bold shrink-0"
+                        className="h-8 w-8 rounded-lg flex items-center justify-center text-white text-xs font-bold shrink-0 shadow-2xs"
                         style={{ backgroundColor: c.color || "#2563eb" }}
                       >
                         {c.logo}
                       </div>
                       <div>
-                        <div className="text-sm font-semibold text-slate-900">{c.name}</div>
+                        <div className="text-sm font-semibold text-slate-900 group-hover:text-indigo-700 transition-colors">{c.name}</div>
                         <div className="text-[11px] text-slate-400">{c.industry}</div>
                       </div>
                     </div>
-                    <span className="text-xs font-semibold text-indigo-600">Open →</span>
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 group-hover:translate-x-0.5 transition-transform">
+                      Open <ArrowRight className="h-3 w-3" />
+                    </span>
                   </div>
                   <ProgressBar value={c.progress || 0} color={c.color || "#6366f1"} height={5} />
                 </button>
@@ -364,15 +419,26 @@ export function Dashboard({
         <Card>
           <CardHeader title="Latest Posts" subtitle="Recent content across your projects" />
           <div className="divide-y divide-slate-100">
-            {recentPosts.length === 0 ? (
-              <div className="p-6 text-xs text-slate-500 text-center">No posts created yet.</div>
+            {isInitialLoading ? (
+              [1, 2, 3, 4].map((k) => (
+                <div key={k} className="p-4 flex items-center gap-3 animate-pulse">
+                  <div className="h-6 w-6 rounded-md bg-slate-200 shrink-0" />
+                  <div className="flex-1 space-y-1.5">
+                    <div className="h-3.5 w-48 bg-slate-200 rounded" />
+                    <div className="h-2.5 w-32 bg-slate-100 rounded" />
+                  </div>
+                  <div className="h-5 w-16 rounded-full bg-slate-100" />
+                </div>
+              ))
+            ) : recentPosts.length === 0 ? (
+              <div className="p-8 text-xs text-slate-500 text-center">No posts created yet.</div>
             ) : (
               recentPosts.slice(0, 6).map((p: any) => (
-                <div key={p.id} className="p-4 flex items-center gap-3 hover:bg-slate-50/50">
+                <div key={p.id} className="px-5 py-3.5 flex items-center gap-3 hover:bg-slate-50/70 transition-colors">
                   <PlatformIcon platform={p.platform} size={14} />
                   <div className="flex-1 min-w-0">
                     <div className="text-sm font-medium text-slate-900 truncate">{p.topic}</div>
-                    <div className="text-xs text-slate-500">
+                    <div className="text-xs text-slate-500 truncate">
                       {p.clientName} • {p.scheduledDate} {p.scheduledTime}
                     </div>
                   </div>
