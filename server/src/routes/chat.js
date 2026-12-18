@@ -381,14 +381,19 @@ chatRouter.post("/channels", async (req, res, next) => {
         .slice(0, 32) || "channel";
 
     const id = `ch-${slug}-${crypto.randomBytes(2).toString("hex")}`;
-    const excludedSet = new Set(
-      (Array.isArray(excludedUserIds) ? excludedUserIds : [])
-        .map(String)
-        .filter((uid) => uid && uid !== String(req.user.id))
-    );
-    const explicitMembers = Array.from(
-      new Set([String(req.user.id), ...(Array.isArray(memberUserIds) ? memberUserIds.map(String) : [])])
-    ).filter((uid) => uid && !excludedSet.has(uid));
+    const adminActor = isAdminUser(req.user);
+    const excludedSet = adminActor
+      ? new Set(
+          (Array.isArray(excludedUserIds) ? excludedUserIds : [])
+            .map(String)
+            .filter((uid) => uid && uid !== String(req.user.id))
+        )
+      : new Set();
+    const explicitMembers = adminActor
+      ? Array.from(
+          new Set([String(req.user.id), ...(Array.isArray(memberUserIds) ? memberUserIds.map(String) : [])])
+        ).filter((uid) => uid && !excludedSet.has(uid))
+      : [String(req.user.id)];
 
     const created = await ChatChannel.create({
       id,
@@ -504,14 +509,13 @@ chatRouter.patch("/channels/:id/members", async (req, res, next) => {
       return res.status(400).json({ error: "Members cannot be added or removed in #general or direct messages" });
     }
 
+    if (!isAdminUser(req.user)) {
+      return res.status(403).json({ error: "Only Admin or Super Admin can add or remove users" });
+    }
+
     const { addUserIds = [], removeUserIds = [] } = req.body || {};
     const addIds = Array.from(new Set((Array.isArray(addUserIds) ? addUserIds : []).map(String).filter(Boolean)));
     const removeIds = Array.from(new Set((Array.isArray(removeUserIds) ? removeUserIds : []).map(String).filter(Boolean)));
-
-    const isSelfLeaveOnly = addIds.length === 0 && removeIds.length === 1 && removeIds[0] === String(req.user.id);
-    if (!isSelfLeaveOnly && !isAdminUser(req.user) && String(ch.createdById) !== String(req.user.id)) {
-      return res.status(403).json({ error: "Only Admin or channel creator can add or remove members" });
-    }
 
     const activeUsers = await User.find({ isActive: true }).lean();
     const currentMembers = await getChannelMemberUsers(ch.toObject(), activeUsers);
@@ -561,10 +565,7 @@ chatRouter.patch("/channels/:id/members", async (req, res, next) => {
 
     const actions = [];
     if (addedNames.length > 0) actions.push(`added ${addedNames.join(", ")}`);
-    if (removedNames.length > 0) {
-      if (isSelfLeaveOnly) actions.push("left the channel");
-      else actions.push(`removed ${removedNames.join(", ")}`);
-    }
+    if (removedNames.length > 0) actions.push(`removed ${removedNames.join(", ")}`);
 
     if (actions.length > 0) {
       const noticeText = `${req.user.name} ${actions.join(" and ")}.`;

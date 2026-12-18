@@ -1272,7 +1272,7 @@ export function TeamChatPanel({
                       <>
                         {activeChannelOnlineCount > 0 ? `${activeChannelOnlineCount} online • ` : ""}
                         {activeChannel?.memberCount || teamUsers.length} members
-                        {activeChannel?.id !== "ch-general" ? " • Add / Remove Users" : ""}
+                        {isAdmin && activeChannel?.id !== "ch-general" ? " • Add / Remove Users" : ""}
                       </>
                     )}
                   </span>
@@ -1493,7 +1493,11 @@ export function TeamChatPanel({
                     ? "bg-indigo-500 text-white"
                     : "bg-white/10 hover:bg-white/20 text-slate-200"
                 }`}
-                title="View, add, or remove channel users"
+                title={
+                  isAdmin && activeChannel.id !== "ch-general"
+                    ? "View, add, or remove channel users (Admin / Super Admin)"
+                    : "View channel members"
+                }
               >
                 <Users className="h-3.5 w-3.5" />
                 {variant !== "dock" && (
@@ -1639,7 +1643,9 @@ export function TeamChatPanel({
                 <span>Channel Members ({activeChannel.members?.length || 0})</span>
                 {activeChannel.id !== "ch-general" && (
                   <span className="text-[10px] font-medium text-indigo-600">
-                    • Add or remove users anytime
+                    {isAdmin
+                      ? "• Add or remove users anytime"
+                      : "• Only Admin / Super Admin can add or remove users"}
                   </span>
                 )}
               </span>
@@ -1713,11 +1719,10 @@ export function TeamChatPanel({
             {/* Current Members with Remove Button */}
             <div className="flex flex-wrap gap-1.5">
               {(activeChannel.members || []).map((m: any) => {
-                const isSelf = String(m.id) === String(user?.id);
                 const canRemove =
+                  isAdmin &&
                   activeChannel.id !== "ch-general" &&
-                  (activeChannel.members?.length || 0) > 1 &&
-                  (isAdmin || activeChannel.createdById === user?.id || isSelf);
+                  (activeChannel.members?.length || 0) > 1;
                 const liveOnline =
                   teamUsers.find((u) => String(u.id) === String(m.id))?.online ?? m.online;
                 return (
@@ -1738,7 +1743,7 @@ export function TeamChatPanel({
                         type="button"
                         disabled={updatingMembers}
                         onClick={() => handleRemoveChannelMember(String(m.id))}
-                        title={isSelf ? "Leave this channel" : `Remove ${m.name} from channel`}
+                        title={`Remove ${m.name} from channel`}
                         className="ml-0.5 p-0.5 rounded-full text-rose-500 hover:bg-rose-100 hover:text-rose-700 disabled:opacity-40"
                       >
                         <UserMinus className="h-3 w-3" />
@@ -1749,9 +1754,9 @@ export function TeamChatPanel({
               })}
             </div>
 
-            {/* Quick Add Users Not Yet in This Channel */}
-            {activeChannel.id !== "ch-general" &&
-              (isAdmin || activeChannel.createdById === user?.id) &&
+            {/* Quick Add Users Not Yet in This Channel (Admin / Super Admin only) */}
+            {isAdmin &&
+              activeChannel.id !== "ch-general" &&
               (() => {
                 const currentIds = new Set((activeChannel.members || []).map((m: any) => String(m.id)));
                 const availableToAdd = teamUsers.filter((u) => !currentIds.has(String(u.id)));
@@ -1912,7 +1917,8 @@ export function TeamChatPanel({
               className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white"
             />
 
-            {channelForm.mode !== "general" &&
+            {isAdmin &&
+              channelForm.mode !== "general" &&
               teamUsers.filter((u) => String(u.id) !== String(user?.id)).length > 0 && (
                 <div className="space-y-1">
                   <div className="flex items-center justify-between text-[10px]">
