@@ -3,6 +3,8 @@ import express from "express";
 import cors from "cors";
 import path from "node:path";
 import fs from "node:fs";
+import crypto from "node:crypto";
+import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 
 import { connectMongo, disconnectMongo, getActiveMongoUri, MONGODB_URI } from "./mongo.js";
@@ -38,6 +40,29 @@ export function createApp() {
   app.use(cors());
   app.use(express.json({ limit: "10mb" }));
   app.use(express.text({ type: "text/plain", limit: "64kb" }));
+
+  // Lightweight gzip compression for JSON API payloads >= 1 KB (saves ~70-80% Render bandwidth)
+  app.use((req, res, next) => {
+    const accept = String(req.headers["accept-encoding"] || "");
+    if (!accept.includes("gzip")) return next();
+    const origJson = res.json.bind(res);
+    res.json = (body) => {
+      try {
+        const jsonStr = JSON.stringify(body);
+        if (!jsonStr || jsonStr.length < 1024 || res.headersSent) {
+          return origJson(body);
+        }
+        const gz = zlib.gzipSync(Buffer.from(jsonStr, "utf8"));
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.setHeader("Content-Encoding", "gzip");
+        res.setHeader("Vary", "Accept-Encoding");
+        return res.send(gz);
+      } catch {
+        return origJson(body);
+      }
+    };
+    next();
+  });
 
   // Auto-broadcast real-time workspace sync events for any successful mutation
   // so every connected team tab auto-refreshes without manual F5 reloads.
@@ -207,10 +232,34 @@ export function createApp() {
   app.use("/api", requireAuth, workspaceRouter);
 
   const distDir = path.resolve(__dirname, "../../dist");
+  const distIndexPath = path.join(distDir, "index.html");
   if (fs.existsSync(distDir)) {
-    app.use(express.static(distDir));
-    app.get("/{*splat}", (_req, res) => {
-      res.sendFile(path.join(distDir, "index.html"));
+    let cachedHtmlBuf = null;
+    let cachedHtmlGz = null;
+    let cachedHtmlEtag = "";
+    if (fs.existsSync(distIndexPath)) {
+      cachedHtmlBuf = fs.readFileSync(distIndexPath);
+      cachedHtmlGz = zlib.gzipSync(cachedHtmlBuf);
+      cachedHtmlEtag = `"${crypto.createHash("sha1").update(cachedHtmlBuf).digest("hex").slice(0, 16)}"`;
+    }
+
+    app.use(express.static(distDir, { index: false, maxAge: "1d" }));
+    app.get("/{*splat}", (req, res) => {
+      if (!cachedHtmlBuf) {
+        return res.sendFile(distIndexPath);
+      }
+      res.setHeader("ETag", cachedHtmlEtag);
+      res.setHeader("Cache-Control", "public, max-age=60, must-revalidate");
+      res.setHeader("Vary", "Accept-Encoding");
+      if (req.headers["if-none-match"] === cachedHtmlEtag) {
+        return res.status(304).end();
+      }
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      if (String(req.headers["accept-encoding"] || "").includes("gzip") && cachedHtmlGz) {
+        res.setHeader("Content-Encoding", "gzip");
+        return res.send(cachedHtmlGz);
+      }
+      return res.send(cachedHtmlBuf);
     });
   }
 

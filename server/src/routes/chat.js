@@ -928,6 +928,12 @@ async function streamResolvedChatAttachment({ res, att, safeName = "", forceDown
   }
 
   if (att?.url && /^https?:\/\//i.test(att.url)) {
+    // Serve inline Cloudinary image/video assets directly from Cloudinary CDN (0 server egress bandwidth)
+    if (!forceDownload && att.cloudinaryResourceType !== "raw") {
+      res.setHeader("Cache-Control", "private, max-age=300");
+      res.redirect(302, att.url);
+      return true;
+    }
     const remoteRes = await fetchCloudinaryResponse({
       url: att.url,
       publicId: att.cloudinaryPublicId || "",
