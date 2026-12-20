@@ -230,8 +230,8 @@ export async function startServer({ mongoUri = MONGODB_URI, port = PORT } = {}) 
   await ensureDefaultGeneralChannel();
 
   const app = createApp();
-  const server = app.listen(port, () => {
-    console.log(`[Big Leap OS Backend] listening on http://localhost:${port}`);
+  const server = app.listen(port, "0.0.0.0", () => {
+    console.log(`[Big Leap OS Backend] listening on http://0.0.0.0:${port}`);
     startScheduler();
     console.log(`[Big Leap OS Scheduler] active (polling every 15s for due scheduled posts)`);
     // Delay background migration & 80% auto-offload check briefly so Render startup /api/health passes fast
